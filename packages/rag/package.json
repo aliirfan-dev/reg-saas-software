@@ -2,5 +2,10 @@
   "name": "@rag/rag",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts"
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1161.0",
+    "mammoth": "^1.13.0",
+    "pdf-parse": "^2.4.5"
+  }
 }
