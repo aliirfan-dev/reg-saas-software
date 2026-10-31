@@ -118,6 +118,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       };
       if (!v.kind || !v.provider || !v.model || !v.secret)
         return json({ error: 'INVALID_INPUT' }, 400);
+      const secret = v.secret;
       if (!['openai', 'gemini', 'nvidia', 'openai-compatible'].includes(v.provider))
         return json({ error: 'UNSUPPORTED_PROVIDER' }, 400);
       try {
@@ -130,7 +131,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
                 v.kind,
                 v.provider,
                 v.model,
-                encryptCredential(v.secret),
+                encryptCredential(secret),
                 'aes-256-gcm-v1',
                 { baseUrl: v.baseUrl ?? null }
               ]
