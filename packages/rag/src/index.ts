@@ -69,3 +69,4 @@ export class PlainTextExtractor implements DocumentExtractor {
     return [{ text: new TextDecoder().decode(bytes) }];
   }
 }
+export * from './extractors.js';
