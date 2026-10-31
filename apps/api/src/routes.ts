@@ -6,6 +6,7 @@ import type { ApiConfig } from './config.js';
 import type { Database } from '@rag/database';
 import { LocalPrivateStorage } from './local-storage.js';
 import { validateDocument } from '@rag/rag';
+import { encryptCredential } from '@rag/security';
 import type { DocumentWorker } from './document-worker.js';
 import type { RagService } from './rag-service.js';
 
@@ -90,6 +91,57 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   }
   const token = cookieValue(r.headers.get('cookie') ?? undefined);
   const principal = token ? await s.auth.principal(token) : null;
+  const providers = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/providers$/);
+  if (providers) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = providers[1]!;
+    if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method === 'GET')
+      return json(
+        await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+          c
+            .query(
+              'SELECT id,kind,provider,model,configuration,validated_at,created_at FROM provider_credentials WHERE tenant_id=app_tenant_id() AND replaced_at IS NULL ORDER BY created_at DESC'
+            )
+            .then((x) => x.rows)
+        )
+      );
+    if (r.method === 'POST') {
+      if (!csrf(r) || (await limited('provider', 10))) return json({ error: 'CSRF_INVALID' }, 403);
+      const v = body as {
+        kind?: 'chat' | 'embedding';
+        provider?: string;
+        model?: string;
+        secret?: string;
+        baseUrl?: string;
+      };
+      if (!v.kind || !v.provider || !v.model || !v.secret)
+        return json({ error: 'INVALID_INPUT' }, 400);
+      if (!['openai', 'gemini', 'nvidia', 'openai-compatible'].includes(v.provider))
+        return json({ error: 'UNSUPPORTED_PROVIDER' }, 400);
+      try {
+        const result = await s.database.withTenantScope(
+          { tenantId, userId: principal.userId },
+          (c) =>
+            c.query(
+              'INSERT INTO provider_credentials (tenant_id,kind,provider,model,encrypted_secret,encryption_key_id,configuration,validated_at) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6,now()) RETURNING id,kind,provider,model,configuration,validated_at',
+              [
+                v.kind,
+                v.provider,
+                v.model,
+                encryptCredential(v.secret),
+                'aes-256-gcm-v1',
+                { baseUrl: v.baseUrl ?? null }
+              ]
+            )
+        );
+        return json(result.rows[0], 201);
+      } catch {
+        return json({ error: 'PROVIDER_CONFIGURATION_FAILED' }, 422);
+      }
+    }
+  }
   const chat = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)\/playground$/);
   if (chat && r.method === 'POST') {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
