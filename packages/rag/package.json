@@ -1,0 +1,5 @@
+{
+  "name": "@rag/rag",
+  "private": true,
+  "type": "module"
+}
