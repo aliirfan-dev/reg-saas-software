@@ -1,0 +1,32 @@
+import { NextRequest, NextResponse } from 'next/server';
+async function forward(
+  r: NextRequest,
+  method: string,
+  params: Promise<{ tenantId: string; botId: string }>
+) {
+  const p = await params;
+  const up = await fetch(
+    `${process.env.API_BASE_URL}/v1/tenants/${p.tenantId}/chatbots/${p.botId}`,
+    {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        cookie: r.headers.get('cookie') ?? '',
+        'x-csrf-token': r.cookies.get('csrf')?.value ?? ''
+      },
+      body: method === 'DELETE' ? undefined : JSON.stringify(await r.json())
+    }
+  );
+  return new NextResponse(method === 'DELETE' ? null : await up.text(), {
+    status: up.status,
+    headers: { 'content-type': 'application/json' }
+  });
+}
+export const PATCH = (
+  r: NextRequest,
+  c: { params: Promise<{ tenantId: string; botId: string }> }
+) => forward(r, 'PATCH', c.params);
+export const DELETE = (
+  r: NextRequest,
+  c: { params: Promise<{ tenantId: string; botId: string }> }
+) => forward(r, 'DELETE', c.params);

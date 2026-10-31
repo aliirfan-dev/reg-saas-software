@@ -1,5 +1,15 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
+import BotManager from './manager';
+type Bot = {
+  id: string;
+  name: string;
+  welcome_message: string;
+  language: string;
+  instructions: string;
+  response_style: string;
+  is_active: boolean;
+};
 export default async function Chatbots() {
   const cookie = (await cookies()).toString(),
     api = process.env.API_BASE_URL;
@@ -13,39 +23,11 @@ export default async function Chatbots() {
     cache: 'no-store'
   });
   if (!r.ok) return <main className="state">Unable to load chatbots.</main>;
-  const bots = (await r.json()) as {
-    id: string;
-    name: string;
-    language: string;
-    response_style: string;
-    is_active: boolean;
-  }[];
   return (
     <main className="page">
       <p className="eyebrow">CLIENT WORKSPACE</p>
       <h1>Chatbots</h1>
-      {bots.length === 0 ? (
-        <section className="panel">
-          <h2>No chatbots yet</h2>
-          <p>
-            Chatbot configuration is ready; create APIs are available to authorized tenant members.
-          </p>
-        </section>
-      ) : (
-        <div className="table">
-          {bots.map((b) => (
-            <div key={b.id}>
-              <span>
-                {b.name}
-                <small>
-                  {b.language} · {b.response_style}
-                </small>
-              </span>
-              <b>{b.is_active ? 'Active' : 'Disabled'}</b>
-            </div>
-          ))}
-        </div>
-      )}
+      <BotManager tenantId={tenantId} initialBots={(await r.json()) as Bot[]} />
     </main>
   );
 }
