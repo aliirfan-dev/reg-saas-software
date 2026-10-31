@@ -43,3 +43,29 @@ export class UnconfiguredProviderError extends Error {
     super('AI provider is not configured');
   }
 }
+export const supportedDocumentTypes = new Set([
+  'text/plain',
+  'text/markdown',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+]);
+export function validateDocument(
+  input: { name: string; contentType: string; size: number },
+  maxBytes = 10 * 1024 * 1024
+): void {
+  if (
+    !input.name.trim() ||
+    !supportedDocumentTypes.has(input.contentType) ||
+    input.size <= 0 ||
+    input.size > maxBytes
+  )
+    throw new Error('Invalid document upload');
+}
+export class PlainTextExtractor implements DocumentExtractor {
+  supports(type: string): boolean {
+    return type === 'text/plain' || type === 'text/markdown';
+  }
+  async extract(bytes: Uint8Array): Promise<ExtractedText[]> {
+    return [{ text: new TextDecoder().decode(bytes) }];
+  }
+}
