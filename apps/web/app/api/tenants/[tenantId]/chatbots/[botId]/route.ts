@@ -5,9 +5,19 @@ async function forward(
   params: Promise<{ tenantId: string; botId: string }>
 ) {
   const p = await params;
-  const init: RequestInit = { method, headers: { 'content-type': 'application/json', cookie: r.headers.get('cookie') ?? '', 'x-csrf-token': r.cookies.get('csrf')?.value ?? '' } };
+  const init: RequestInit = {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      cookie: r.headers.get('cookie') ?? '',
+      'x-csrf-token': r.cookies.get('csrf')?.value ?? ''
+    }
+  };
   if (method !== 'DELETE') init.body = JSON.stringify(await r.json());
-  const up = await fetch(`${process.env.API_BASE_URL}/v1/tenants/${p.tenantId}/chatbots/${p.botId}`, init);
+  const up = await fetch(
+    `${process.env.API_BASE_URL}/v1/tenants/${p.tenantId}/chatbots/${p.botId}`,
+    init
+  );
   return new NextResponse(method === 'DELETE' ? null : await up.text(), {
     status: up.status,
     headers: { 'content-type': 'application/json' }
