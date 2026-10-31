@@ -43,6 +43,7 @@ live('HTTP security integration', () => {
         memberships,
         limiter,
         mail,
+        database: db,
         config: { NODE_ENV: 'production', APP_BASE_URL: 'https://trusted.example.test' }
       });
   });

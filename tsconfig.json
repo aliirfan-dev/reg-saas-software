@@ -16,5 +16,5 @@
       "@rag/security": ["packages/security/src/index.ts"]
     }
   },
-  "include": ["apps/**/*.ts", "packages/**/*.ts", "vitest.config.ts", "eslint.config.mjs"]
+  "include": ["apps/api/**/*.ts", "packages/**/*.ts", "vitest.config.ts", "eslint.config.mjs"]
 }

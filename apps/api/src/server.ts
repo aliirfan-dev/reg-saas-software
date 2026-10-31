@@ -13,7 +13,8 @@ const services = {
   memberships: new MembershipService(database),
   limiter: new PostgresRateLimiter(database),
   mail: new DevelopmentMailAdapter(),
-  config
+  config,
+  database
 };
 createServer(async (req, res) => {
   const body: Buffer[] = [];
