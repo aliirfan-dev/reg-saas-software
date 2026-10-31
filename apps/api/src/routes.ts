@@ -162,6 +162,90 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   const col = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/members$/),
     item = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/members\/([^/]+)$/),
     invite = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/invitations$/);
+  const bots = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/chatbots$/),
+    bot = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)$/);
+  if (bots || bot) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = bots?.[1] ?? bot?.[1];
+    if (!tenantId || (!principal.isSuperAdmin && !principal.memberships.has(tenantId)))
+      return json({ error: 'FORBIDDEN' }, 403);
+    try {
+      const access = { tenantId, userId: principal.userId };
+      if (r.method === 'GET' && bots)
+        return json(
+          await s.database.withTenantScope(access, (c) =>
+            c
+              .query(
+                'SELECT id, public_id, name, welcome_message, language, instructions, response_style, branding, is_active, created_at FROM chatbots ORDER BY created_at DESC'
+              )
+              .then((x) => x.rows)
+          )
+        );
+      if (r.method !== 'GET' && (!csrf(r) || (await limited('chatbot', 30))))
+        return json({ error: 'CSRF_INVALID' }, 403);
+      if (r.method === 'POST' && bots && body) {
+        const v = body as {
+          name?: string;
+          welcomeMessage?: string;
+          language?: string;
+          instructions?: string;
+          responseStyle?: string;
+          branding?: unknown;
+        };
+        const name = v.name?.trim();
+        if (!name) return json({ error: 'INVALID_INPUT' }, 400);
+        const result = await s.database.withTenantScope(access, (c) =>
+          c.query(
+            'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id, public_id, name, is_active',
+            [
+              name,
+              v.welcomeMessage?.trim() || 'How can I help you today?',
+              v.language?.trim() || 'en',
+              v.instructions?.trim() || '',
+              v.responseStyle?.trim() || 'professional',
+              v.branding ?? {}
+            ]
+          )
+        );
+        return json(result.rows[0], 201);
+      }
+      if (r.method === 'PATCH' && bot && body) {
+        const v = body as {
+          name?: string;
+          welcomeMessage?: string;
+          language?: string;
+          instructions?: string;
+          responseStyle?: string;
+          branding?: unknown;
+          isActive?: boolean;
+        };
+        const updated = await s.database.withTenantScope(access, (c) =>
+          c.query(
+            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),updated_at=now() WHERE id=$8 AND tenant_id=app_tenant_id() RETURNING id,name,is_active',
+            [
+              v.name?.trim() || null,
+              v.welcomeMessage?.trim() || null,
+              v.language?.trim() || null,
+              v.instructions?.trim() || null,
+              v.responseStyle?.trim() || null,
+              v.branding ?? null,
+              v.isActive ?? null,
+              bot[2]
+            ]
+          )
+        );
+        return updated.rows[0] ? json(updated.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
+      }
+      if (r.method === 'DELETE' && bot) {
+        await s.database.withTenantScope(access, (c) =>
+          c.query('DELETE FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id()', [bot[2]])
+        );
+        return json({ ok: true }, 204);
+      }
+    } catch {
+      return json({ error: 'FORBIDDEN' }, 403);
+    }
+  }
   if (col || item || invite) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
     try {
