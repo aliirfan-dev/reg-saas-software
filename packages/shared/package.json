@@ -1,0 +1,5 @@
+{
+  "name": "@rag/shared",
+  "private": true,
+  "type": "module"
+}

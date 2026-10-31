@@ -1,0 +1,24 @@
+# Dependencies and build output
+node_modules/
+.next/
+dist/
+coverage/
+playwright-report/
+test-results/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local service data
+.postgres-data/
+.minio-data/
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

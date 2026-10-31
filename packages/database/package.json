@@ -1,0 +1,5 @@
+{
+  "name": "@rag/database",
+  "private": true,
+  "type": "module"
+}
