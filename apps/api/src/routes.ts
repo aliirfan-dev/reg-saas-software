@@ -4,6 +4,8 @@ import { MembershipService, type MailAdapter } from './memberships.js';
 import { createCsrfToken, validCsrf, type PostgresRateLimiter } from './security.js';
 import type { ApiConfig } from './config.js';
 import type { Database } from '@rag/database';
+import { LocalPrivateStorage } from './local-storage.js';
+import { validateDocument } from '@rag/rag';
 
 type Services = {
   auth: AuthenticationService;
@@ -12,6 +14,7 @@ type Services = {
   mail: MailAdapter;
   config?: Pick<ApiConfig, 'NODE_ENV' | 'APP_BASE_URL'>;
   database: Database;
+  storage?: LocalPrivateStorage;
 };
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(status === 204 ? null : JSON.stringify(body), {
@@ -162,6 +165,57 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   const col = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/members$/),
     item = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/members\/([^/]+)$/),
     invite = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/invitations$/);
+  const documents = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/documents$/);
+  if (documents) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = documents[1]!;
+    if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method === 'GET')
+      return json(
+        await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+          c
+            .query(
+              'SELECT id, filename, mime_type, byte_size, status, progress, error_message, created_at FROM documents WHERE deleted_at IS NULL ORDER BY created_at DESC'
+            )
+            .then((x) => x.rows)
+        )
+      );
+    if (r.method === 'POST') {
+      if (!csrf(r) || (await limited('upload', 10))) return json({ error: 'CSRF_INVALID' }, 403);
+      if (!s.storage) return json({ error: 'STORAGE_UNCONFIGURED' }, 503);
+      try {
+        const form = await r.formData();
+        const file = form.get('file');
+        if (!(file instanceof File)) return json({ error: 'INVALID_UPLOAD' }, 400);
+        validateDocument({ name: file.name, contentType: file.type, size: file.size });
+        const created: { rows: { id: string }[] } = await s.database.withTenantScope(
+          { tenantId, userId: principal.userId },
+          (c) =>
+            c.query<{ id: string }>(
+              "INSERT INTO documents (tenant_id,storage_key,filename,mime_type,byte_size,status,progress) VALUES (app_tenant_id(),$1,$2,$3,$4,'queued',0) RETURNING id",
+              ['pending', file.name, file.type, file.size]
+            )
+        );
+        const id = created.rows[0]!.id;
+        const stored = await s.storage.put({
+          tenantId,
+          documentId: id,
+          contentType: file.type,
+          bytes: new Uint8Array(await file.arrayBuffer())
+        });
+        await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+          c.query(
+            "UPDATE documents SET storage_key=$1,status='extracting',progress=10 WHERE id=$2 AND tenant_id=app_tenant_id()",
+            [stored.key, id]
+          )
+        );
+        return json({ id, status: 'extracting' }, 201);
+      } catch {
+        return json({ error: 'INVALID_UPLOAD' }, 400);
+      }
+    }
+  }
   const bots = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/chatbots$/),
     bot = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)$/);
   if (bots || bot) {

@@ -5,6 +5,7 @@ import { AuthenticationService } from './auth.js';
 import { DevelopmentMailAdapter, MembershipService } from './memberships.js';
 import { handleApiRequest } from './routes.js';
 import { PostgresRateLimiter } from './security.js';
+import { LocalPrivateStorage } from './local-storage.js';
 
 const config = loadConfig();
 const database = createDatabase(config.DATABASE_URL);
@@ -14,7 +15,8 @@ const services = {
   limiter: new PostgresRateLimiter(database),
   mail: new DevelopmentMailAdapter(),
   config,
-  database
+  database,
+  storage: new LocalPrivateStorage()
 };
 createServer(async (req, res) => {
   const body: Buffer[] = [];

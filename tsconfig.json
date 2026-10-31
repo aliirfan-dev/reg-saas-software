@@ -13,7 +13,8 @@
     "paths": {
       "@rag/shared": ["packages/shared/src/index.ts"],
       "@rag/database": ["packages/database/src/index.ts"],
-      "@rag/security": ["packages/security/src/index.ts"]
+      "@rag/security": ["packages/security/src/index.ts"],
+      "@rag/rag": ["packages/rag/src/index.ts"]
     }
   },
   "include": ["apps/api/**/*.ts", "packages/**/*.ts", "vitest.config.ts", "eslint.config.mjs"]

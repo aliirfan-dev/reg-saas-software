@@ -1,5 +1,8 @@
 {
   "name": "@rag/api",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "@rag/rag": "workspace:*"
+  }
 }

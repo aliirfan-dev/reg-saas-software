@@ -16,6 +16,7 @@ test-results/
 # Local service data
 .postgres-data/
 .minio-data/
+.local-private-storage/
 
 # OS/editor files
 .DS_Store
