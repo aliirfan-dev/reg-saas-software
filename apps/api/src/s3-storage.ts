@@ -17,7 +17,12 @@ export class S3PrivateStorage implements PrivateObjectStorage {
       forcePathStyle?: boolean;
     }
   ) {
-    const clientConfig = { region: config.region, credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey }, ...(config.endpoint ? { endpoint: config.endpoint } : {}), ...(config.forcePathStyle === undefined ? {} : { forcePathStyle: config.forcePathStyle }) };
+    const clientConfig = {
+      region: config.region,
+      credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
+      ...(config.endpoint ? { endpoint: config.endpoint } : {}),
+      ...(config.forcePathStyle === undefined ? {} : { forcePathStyle: config.forcePathStyle })
+    };
     this.client = new S3Client(clientConfig);
   }
   private key(tenantId: string, documentId: string) {
