@@ -6,9 +6,11 @@ import { DevelopmentMailAdapter, MembershipService } from './memberships.js';
 import { handleApiRequest } from './routes.js';
 import { PostgresRateLimiter } from './security.js';
 import { LocalPrivateStorage } from './local-storage.js';
+import { DocumentWorker } from './document-worker.js';
 
 const config = loadConfig();
 const database = createDatabase(config.DATABASE_URL);
+const storage = new LocalPrivateStorage();
 const services = {
   auth: new AuthenticationService(database),
   memberships: new MembershipService(database),
@@ -16,7 +18,8 @@ const services = {
   mail: new DevelopmentMailAdapter(),
   config,
   database,
-  storage: new LocalPrivateStorage()
+  storage,
+  documentWorker: new DocumentWorker(database, storage)
 };
 createServer(async (req, res) => {
   const body: Buffer[] = [];

@@ -6,6 +6,7 @@ import type { ApiConfig } from './config.js';
 import type { Database } from '@rag/database';
 import { LocalPrivateStorage } from './local-storage.js';
 import { validateDocument } from '@rag/rag';
+import type { DocumentWorker } from './document-worker.js';
 
 type Services = {
   auth: AuthenticationService;
@@ -15,6 +16,7 @@ type Services = {
   config?: Pick<ApiConfig, 'NODE_ENV' | 'APP_BASE_URL'>;
   database: Database;
   storage?: LocalPrivateStorage;
+  documentWorker?: DocumentWorker;
 };
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(status === 204 ? null : JSON.stringify(body), {
@@ -166,6 +168,22 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     item = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/members\/([^/]+)$/),
     invite = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/invitations$/);
   const documents = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/documents$/);
+  const processDocument = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/documents\/([^/]+)\/process$/
+  );
+  if (processDocument && r.method === 'POST') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = processDocument[1]!;
+    if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('process', 10))) return json({ error: 'CSRF_INVALID' }, 403);
+    if (!s.documentWorker) return json({ error: 'WORKER_UNCONFIGURED' }, 503);
+    try {
+      return json(await s.documentWorker.process(tenantId, principal.userId, processDocument[2]!));
+    } catch {
+      return json({ error: 'PROCESSING_FAILED' }, 422);
+    }
+  }
   if (documents) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
     const tenantId = documents[1]!;
