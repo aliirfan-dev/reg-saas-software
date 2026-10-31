@@ -23,11 +23,12 @@ export default function BotManager({
   const [error, setError] = useState('');
   const router = useRouter();
   async function call(path: string, method: string, body?: unknown) {
-    const r = await fetch(`/api/tenants/${tenantId}/chatbots${path}`, {
+    const init: RequestInit = {
       method,
-      headers: { 'content-type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined
-    });
+      headers: { 'content-type': 'application/json' }
+    };
+    if (body) init.body = JSON.stringify(body);
+    const r = await fetch(`/api/tenants/${tenantId}/chatbots${path}`, init);
     if (!r.ok) throw new Error();
     return r.status === 204 ? null : r.json();
   }
