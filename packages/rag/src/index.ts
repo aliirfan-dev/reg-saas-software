@@ -70,3 +70,4 @@ export class PlainTextExtractor implements DocumentExtractor {
   }
 }
 export * from './extractors.js';
+export * from './providers.js';

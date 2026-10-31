@@ -7,6 +7,8 @@ import {
   PlainTextExtractor,
   type PrivateObjectStorage
 } from '@rag/rag';
+import { CompatibleProvider } from '@rag/rag';
+import { decryptCredential } from '@rag/security';
 export class DocumentWorker {
   constructor(
     private readonly db: Database,
@@ -34,11 +36,40 @@ export class DocumentWorker {
         if (!chunks.length) throw new Error('No extractable text found');
         await c.query("UPDATE documents SET status='chunking',progress=60 WHERE id=$1", [d.id]);
         await c.query('DELETE FROM document_chunks WHERE document_id=$1', [d.id]);
-        for (let i = 0; i < chunks.length; i++)
-          await c.query(
+        const credential = await c.query<{
+          provider: string;
+          model: string;
+          encrypted_secret: Buffer;
+        }>(
+          "SELECT provider,model,encrypted_secret FROM provider_credentials WHERE kind='embedding' AND tenant_id=app_tenant_id() AND replaced_at IS NULL ORDER BY created_at DESC LIMIT 1"
+        );
+        const config = credential.rows[0];
+        if (!config) throw new Error('Embedding provider is not configured');
+        await c.query("UPDATE documents SET status='embedding',progress=80 WHERE id=$1", [d.id]);
+        const vectors = await new CompatibleProvider(
+          config.provider === 'nvidia' ? 'https://integrate.api.nvidia.com/v1' : undefined
+        ).embed({
+          model: config.model,
+          credential: decryptCredential(config.encrypted_secret),
+          text: chunks
+        });
+        for (let i = 0; i < chunks.length; i++) {
+          const inserted = await c.query<{ id: string }>(
             'INSERT INTO document_chunks (tenant_id,document_id,chunk_index,content) VALUES (app_tenant_id(),$1,$2,$3)',
             [d.id, i, chunks[i]]
           );
+          const vector = `[${vectors.vectors[i]!.join(',')}]`;
+          await c.query(
+            'INSERT INTO embeddings (tenant_id,chunk_id,provider,model,dimensions,embedding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5::vector)',
+            [
+              inserted.rows[0]!.id,
+              config.provider,
+              config.model,
+              vectors.vectors[i]!.length,
+              vector
+            ]
+          );
+        }
         await c.query(
           "UPDATE documents SET status='indexed',progress=100,updated_at=now() WHERE id=$1",
           [d.id]
