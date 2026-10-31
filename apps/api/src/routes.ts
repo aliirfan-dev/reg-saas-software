@@ -7,6 +7,7 @@ import type { Database } from '@rag/database';
 import { LocalPrivateStorage } from './local-storage.js';
 import { validateDocument } from '@rag/rag';
 import type { DocumentWorker } from './document-worker.js';
+import type { RagService } from './rag-service.js';
 
 type Services = {
   auth: AuthenticationService;
@@ -17,6 +18,7 @@ type Services = {
   database: Database;
   storage?: LocalPrivateStorage;
   documentWorker?: DocumentWorker;
+  rag?: RagService;
 };
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(status === 204 ? null : JSON.stringify(body), {
@@ -88,6 +90,29 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   }
   const token = cookieValue(r.headers.get('cookie') ?? undefined);
   const principal = token ? await s.auth.principal(token) : null;
+  const chat = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)\/playground$/);
+  if (chat && r.method === 'POST') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = chat[1]!,
+      botId = chat[2]!;
+    if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('playground', 20))) return json({ error: 'CSRF_INVALID' }, 403);
+    const v = body as { question?: string };
+    if (!v.question?.trim() || !s.rag) return json({ error: 'INVALID_INPUT' }, 400);
+    try {
+      return json(
+        await s.rag.answer({
+          tenantId,
+          userId: principal.userId,
+          chatbotId: botId,
+          question: v.question.trim()
+        })
+      );
+    } catch {
+      return json({ error: 'RAG_UNAVAILABLE' }, 422);
+    }
+  }
   if (r.method === 'GET' && url.pathname === '/v1/me') {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
     return json({

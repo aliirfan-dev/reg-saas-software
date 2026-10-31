@@ -7,6 +7,7 @@ import { handleApiRequest } from './routes.js';
 import { PostgresRateLimiter } from './security.js';
 import { LocalPrivateStorage } from './local-storage.js';
 import { DocumentWorker } from './document-worker.js';
+import { RagService } from './rag-service.js';
 
 const config = loadConfig();
 const database = createDatabase(config.DATABASE_URL);
@@ -19,7 +20,8 @@ const services = {
   config,
   database,
   storage,
-  documentWorker: new DocumentWorker(database, storage)
+  documentWorker: new DocumentWorker(database, storage),
+  rag: new RagService(database)
 };
 createServer(async (req, res) => {
   const body: Buffer[] = [];
