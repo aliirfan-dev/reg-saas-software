@@ -1,0 +1,9 @@
+export function GET() {
+  const script = `(function(){const s=document.currentScript,b=s&&s.dataset.bot,a=s&&s.dataset.api;if(!b||!a)return;const root=document.createElement('div');root.style.cssText='position:fixed;right:20px;bottom:20px;z-index:2147483647;font:14px Arial';root.innerHTML='<button aria-label="Open chat" style="border:0;border-radius:999px;background:#d6b362;color:#111;padding:14px 18px;font-weight:bold">Chat</button><section hidden style="width:340px;max-width:calc(100vw - 32px);height:420px;background:#1b1c1c;color:#f5f3ee;border:1px solid #313232;margin-bottom:10px;padding:14px;grid-template-rows:1fr auto;gap:10px"><div class="rag-log"></div><form><input required placeholder="Ask a question" style="width:100%;box-sizing:border-box;padding:10px"><button>Send</button></form></section>';document.body.append(root);const btn=root.querySelector('button'),panel=root.querySelector('section'),log=root.querySelector('.rag-log'),form=root.querySelector('form'),input=root.querySelector('input');btn.onclick=()=>{panel.hidden=!panel.hidden;panel.style.display=panel.hidden?"none":"grid"};fetch(a+'/v1/public/chatbots/'+b).then(r=>r.ok?r.json():Promise.reject()).then(c=>{log.textContent=c.welcomeMessage||''}).catch(()=>{log.textContent='Chat is unavailable on this website.'});form.onsubmit=async e=>{e.preventDefault();const q=input.value.trim();if(!q)return;input.value='';log.textContent='Thinking…';try{const r=await fetch(a+'/v1/public/chatbots/'+b+'/messages',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question:q})});const x=await r.json();log.textContent=x.answer|| (x.status==='no_context'?'No relevant knowledge is available.':'Chat is unavailable.')}catch{log.textContent='Network error. Please try again.'}}})()`;
+  return new Response(script, {
+    headers: {
+      'content-type': 'application/javascript; charset=utf-8',
+      'cache-control': 'public, max-age=300'
+    }
+  });
+}

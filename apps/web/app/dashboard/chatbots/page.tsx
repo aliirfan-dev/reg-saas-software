@@ -8,6 +8,8 @@ type Bot = {
   language: string;
   instructions: string;
   response_style: string;
+  public_id: string;
+  allowed_domains: string[];
   is_active: boolean;
 };
 export default async function Chatbots() {
@@ -27,7 +29,11 @@ export default async function Chatbots() {
     <main className="page">
       <p className="eyebrow">CLIENT WORKSPACE</p>
       <h1>Chatbots</h1>
-      <BotManager tenantId={tenantId} initialBots={(await r.json()) as Bot[]} />
+      <BotManager
+        tenantId={tenantId}
+        initialBots={(await r.json()) as Bot[]}
+        publicRuntimeApi={api}
+      />
     </main>
   );
 }

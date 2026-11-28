@@ -6,13 +6,16 @@ export class LocalPrivateStorage implements PrivateObjectStorage {
   constructor(
     private readonly root = resolve(process.env.LOCAL_STORAGE_PATH ?? '.local-private-storage')
   ) {}
+  keyFor(tenantId: string, documentId: string) {
+    return tenantId + '/' + documentId;
+  }
   async put(input: {
     tenantId: string;
     documentId: string;
     contentType: string;
     bytes: Uint8Array;
   }): Promise<StoredDocument> {
-    const key = `${input.tenantId}/${input.documentId}`;
+    const key = this.keyFor(input.tenantId, input.documentId);
     const path = join(this.root, ...key.split('/'));
     await mkdir(resolve(path, '..'), { recursive: true });
     await writeFile(path, input.bytes);

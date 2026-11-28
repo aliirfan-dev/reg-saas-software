@@ -1,15 +1,46 @@
+import { logEvent } from './operations.js';
+import { MailDeliveryError } from './mail.js';
+import { EmailSchema } from '@rag/shared';
 import { hashPassword } from '@rag/security';
 import { AuthenticationService, cookieValue } from './auth.js';
+import {
+  billingId,
+  invoiceInput,
+  nextPeriod,
+  paymentInput,
+  planChanges,
+  planInput,
+  subscriptionInput
+} from './billing-input.js';
 import { MembershipService, type MailAdapter } from './memberships.js';
 import { createCsrfToken, validCsrf, type PostgresRateLimiter } from './security.js';
 import type { ApiConfig } from './config.js';
-import type { Database } from '@rag/database';
-import { LocalPrivateStorage } from './local-storage.js';
-import { validateDocument } from '@rag/rag';
+import { documentLockKey, type Database, type ScopedClient } from '@rag/database';
+import {
+  approvedProviderDestination,
+  ProviderError,
+  validateDocument,
+  type PrivateObjectStorage,
+  type ProviderResolver
+} from '@rag/rag';
 import { encryptCredential } from '@rag/security';
-import type { DocumentWorker } from './document-worker.js';
-import type { RagService } from './rag-service.js';
+import type { DocumentQueue } from './document-queue.js';
+import { RagServiceError, type RagService } from './rag-service.js';
+import { listAudit, listTenants, tenantUsage, uuidPattern } from './admin-directory.js';
 
+function validWidgetOrigin(value: string) {
+  try {
+    const u = new URL(value);
+    return (
+      (u.protocol === 'https:' ||
+        (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname))) &&
+      u.origin === value &&
+      !u.hostname.includes('*')
+    );
+  } catch {
+    return false;
+  }
+}
 type Services = {
   auth: AuthenticationService;
   memberships: MembershipService;
@@ -17,9 +48,11 @@ type Services = {
   mail: MailAdapter;
   config?: Pick<ApiConfig, 'NODE_ENV' | 'APP_BASE_URL'>;
   database: Database;
-  storage?: LocalPrivateStorage;
-  documentWorker?: DocumentWorker;
-  rag?: RagService;
+  storage?: PrivateObjectStorage | undefined;
+  documentQueue?: DocumentQueue | undefined;
+  providers?: ProviderResolver | undefined;
+  monitor?: (scope: { tenantId: string; userId: string }) => Promise<unknown>;
+  rag?: RagService | undefined;
 };
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(status === 204 ? null : JSON.stringify(body), {
@@ -29,10 +62,85 @@ const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
 const readCookie = (r: Request, n: string) =>
   r.headers.get('cookie')?.match(new RegExp(`(?:^|;\\s*)${n}=([^;]+)`))?.[1] ?? null;
 const csrf = (r: Request) => validCsrf(readCookie(r, 'csrf'), r.headers.get('x-csrf-token'));
+const uploadedFile = (value: FormDataEntryValue | null): value is File =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof value.name === 'string' &&
+  typeof value.type === 'string' &&
+  typeof value.size === 'number' &&
+  typeof value.arrayBuffer === 'function';
+
+class PlanLimitError extends Error {
+  constructor(readonly resource: string) {
+    super('PLAN_LIMIT_EXCEEDED');
+  }
+}
+
+async function enforcePlanLimit(
+  client: ScopedClient,
+  resource: 'chatbots' | 'documents' | 'storageBytes',
+  addition = 0
+) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext(app_tenant_id()::text || ':' || $1))", [
+    resource
+  ]);
+  const subscription = await client.query<{
+    status: string;
+    plan_id: string | null;
+    starts_at: string | null;
+    ends_at: string | null;
+    limits: unknown;
+  }>(
+    'SELECT s.status,s.starts_at,s.ends_at,p.id as plan_id,p.limits FROM subscriptions s LEFT JOIN plans p ON p.id=s.plan_id WHERE s.tenant_id=app_tenant_id() ORDER BY s.created_at DESC LIMIT 1'
+  );
+  const current = subscription.rows[0];
+  if (!current) {
+    if (process.env.NODE_ENV === 'production') throw new PlanLimitError('subscription');
+    return;
+  }
+  if (
+    !current.plan_id ||
+    (current.starts_at && new Date(current.starts_at) > new Date()) ||
+    current.status !== 'active' ||
+    (current.ends_at && new Date(current.ends_at) <= new Date())
+  )
+    throw new PlanLimitError('subscription');
+  const limits = current.limits;
+  if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return;
+  const limit = (limits as Record<string, unknown>)[resource];
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0) return;
+  const column =
+    resource === 'chatbots' ? 'chatbots' : resource === 'documents' ? 'documents' : 'documents';
+  const aggregate = resource === 'storageBytes' ? 'COALESCE(sum(byte_size),0)' : 'count(*)';
+  const filter = resource === 'chatbots' ? '' : ' WHERE deleted_at IS NULL';
+  const used = await client.query<{ value: string }>(
+    `SELECT ${aggregate}::text AS value FROM ${column}${filter}`
+  );
+  if (Number(used.rows[0]?.value ?? 0) + addition > limit) throw new PlanLimitError(resource);
+}
 
 export async function handleApiRequest(r: Request, s: Services): Promise<Response> {
   const url = new URL(r.url);
-  const body = r.method === 'GET' ? {} : await r.json().catch(() => null);
+  const originHeader = r.headers.get('origin');
+  if (
+    s.config?.NODE_ENV === 'production' &&
+    !url.pathname.startsWith('/v1/public/') &&
+    originHeader &&
+    originHeader !== s.config.APP_BASE_URL
+  )
+    return json({ error: 'ORIGIN_FORBIDDEN' }, 403);
+  let body: unknown = {};
+  if (
+    !['GET', 'HEAD'].includes(r.method) &&
+    !r.headers.get('content-type')?.includes('multipart/form-data')
+  ) {
+    const raw = await r.text();
+    try {
+      body = raw ? JSON.parse(raw) : null;
+    } catch {
+      return json({ error: 'INVALID_INPUT' }, 400);
+    }
+  }
   const limited = (name: string, max: number) =>
     s.limiter
       .allow(`${name}:${r.headers.get('x-forwarded-for') ?? 'local'}`, max)
@@ -47,19 +155,75 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
         }
       : {};
   };
-  if (r.method === 'POST' && url.pathname === '/v1/auth/login' && body) {
-    if (await limited('login', 10)) return json({ error: 'RATE_LIMITED' }, 429);
-    const v = body as { email?: string; password?: string };
-    const session = await s.auth.login(v.email ?? '', v.password ?? '');
-    if (!session) return json({ error: 'INVALID_CREDENTIALS' }, 401);
+  if (r.method === 'POST' && ['/v1/auth/register', '/v1/auth/login'].includes(url.pathname)) {
+    const signup = url.pathname.endsWith('/register');
+    if (signup && r.headers.get('origin') && r.headers.get('origin') !== s.config?.APP_BASE_URL)
+      return json({ error: 'ORIGIN_FORBIDDEN' }, 403);
+    if (signup && r.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json')
+      return json({ error: 'INVALID_INPUT' }, 415);
+    if (await limited(signup ? 'signup' : 'login', 10)) return json({ error: 'RATE_LIMITED' }, 429);
+    const v = body as { email?: unknown; password?: unknown; workspace?: unknown } | null;
+    if (!v || typeof v.email !== 'string' || typeof v.password !== 'string')
+      return json({ error: 'INVALID_INPUT' }, 400);
+    if (
+      signup &&
+      (!EmailSchema.safeParse(v.email).success ||
+        v.password.length < 12 ||
+        v.password.length > 256 ||
+        typeof v.workspace !== 'string' ||
+        !v.workspace.trim() ||
+        v.workspace.trim().length > 120)
+    )
+      return json({ error: 'INVALID_INPUT' }, 400);
+    const session = signup
+      ? await s.auth.register(v.email, v.password, (v.workspace as string).trim())
+      : await s.auth.login(v.email, v.password);
+    if (!session)
+      return signup
+        ? json({ error: 'SIGNUP_UNAVAILABLE' }, 409)
+        : json({ error: 'INVALID_CREDENTIALS' }, 401);
     const c = createCsrfToken();
     const secure = s.config?.NODE_ENV === 'production' ? '; Secure' : '';
-    return json({ ok: true }, 200, {
-      ...cors(),
-      'set-cookie': `session=${encodeURIComponent(session.token)}; HttpOnly${secure}; SameSite=Lax; Path=/, csrf=${c}${secure}; SameSite=Lax; Path=/`
-    });
+    const response = json({ ok: true }, signup ? 201 : 200, cors());
+    response.headers.append(
+      'set-cookie',
+      `session=${encodeURIComponent(session.token)}; HttpOnly${secure}; SameSite=Lax; Path=/`
+    );
+    response.headers.append('set-cookie', `csrf=${c}${secure}; SameSite=Lax; Path=/`);
+    return response;
   }
-  if (r.method === 'OPTIONS')
+  if (r.method === 'OPTIONS') {
+    // The widget sends JSON, so browsers preflight its cross-origin POST.  The
+    // tenant-configured origin must be checked here too; a wildcard would make
+    // the public runtime callable from arbitrary sites.
+    const publicMatch = url.pathname.match(
+      /^\/v1\/public\/chatbots\/([^/]+)(?:\/(?:messages|leads))?$/
+    );
+    if (publicMatch) {
+      const lookup = await s.database.query<{ allowed_domains: string[] }>(
+        'SELECT allowed_domains FROM public_chatbot_lookup($1)',
+        [publicMatch[1]]
+      );
+      const origin = r.headers.get('origin');
+      const domains = lookup.rows[0]?.allowed_domains;
+      if (
+        !origin ||
+        (s.config?.NODE_ENV === 'production' && !validWidgetOrigin(origin)) ||
+        !Array.isArray(domains) ||
+        !domains.includes(origin)
+      )
+        return json({ error: 'ORIGIN_FORBIDDEN' }, 403);
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'access-control-allow-origin': origin,
+          'access-control-allow-methods': 'GET,POST',
+          'access-control-allow-headers': 'content-type',
+          'access-control-max-age': '600',
+          vary: 'Origin'
+        }
+      });
+    }
     return new Response(null, {
       status: 204,
       headers: {
@@ -68,16 +232,28 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
         'access-control-allow-headers': 'content-type,x-csrf-token'
       }
     });
+  }
   if (r.method === 'POST' && url.pathname === '/v1/auth/password-reset/request' && body) {
     if (await limited('reset', 5)) return json({ error: 'RATE_LIMITED' }, 429);
-    await s.auth.requestPasswordReset((body as { email?: string }).email ?? '');
+    const email = (body as { email?: unknown }).email;
+    const origin = s.config?.APP_BASE_URL;
+    if (!origin) return json({ error: 'MAIL_UNAVAILABLE' }, 503);
+    if (typeof email === 'string') {
+      // Acknowledge the request independently of recipient existence and SMTP latency.
+      void s.auth
+        .requestPasswordReset(email, s.mail, origin)
+        .catch((error) => logEvent('error', 'password_reset.error', { error }));
+    }
     return json({ ok: true }, 202);
   }
   if (r.method === 'POST' && url.pathname === '/v1/auth/password-reset/confirm' && body) {
     if (await limited('reset-confirm', 5)) return json({ error: 'RATE_LIMITED' }, 429);
     const v = body as { token?: string; password?: string };
-    return v.token &&
-      v.password &&
+    return typeof v.token === 'string' &&
+      v.token.length > 0 &&
+      typeof v.password === 'string' &&
+      v.password.length >= 12 &&
+      v.password.length <= 1024 &&
       (await s.auth.resetPassword(v.token, await hashPassword(v.password)))
       ? json({ ok: true })
       : json({ error: 'INVALID_RESET_TOKEN' }, 400);
@@ -85,17 +261,311 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   if (r.method === 'POST' && url.pathname === '/v1/invitations/accept' && body) {
     if (await limited('invite-accept', 5)) return json({ error: 'RATE_LIMITED' }, 429);
     const v = body as { token?: string; password?: string };
-    return v.token && v.password && (await s.memberships.acceptInvitation(v.token, v.password))
+    const session = cookieValue(r.headers.get('cookie') ?? undefined);
+    const actor = session ? await s.auth.principal(session) : null;
+    if (session && (!actor || !csrf(r))) return json({ error: 'FORBIDDEN' }, 403);
+    return typeof v.token === 'string' &&
+      v.token.length > 0 &&
+      (actor ||
+        (typeof v.password === 'string' && v.password.length >= 12 && v.password.length <= 1024)) &&
+      (await s.memberships.acceptInvitation(v.token, v.password ?? '', actor?.userId ?? null))
       ? json({ ok: true })
       : json({ error: 'INVALID_INVITATION' }, 400);
   }
+  const publicBot = url.pathname.match(/^\/v1\/public\/chatbots\/([^/]+)$/);
+  const publicMessage = url.pathname.match(/^\/v1\/public\/chatbots\/([^/]+)\/messages$/);
+  const publicLead = url.pathname.match(/^\/v1\/public\/chatbots\/([^/]+)\/leads$/);
+  if (publicBot || publicMessage || publicLead) {
+    const publicId = (publicBot ?? publicMessage ?? publicLead)![1]!;
+    const record = await s.database.query<{
+      id: string;
+      tenant_id: string;
+      public_id: string;
+      name: string;
+      welcome_message: string;
+      language: string;
+      response_style: string;
+      branding: unknown;
+      suggested_prompts: unknown;
+      allowed_domains: string[];
+    }>('SELECT * FROM public_chatbot_lookup($1)', [publicId]);
+    const bot = record.rows[0];
+    if (!bot) return json({ error: 'NOT_FOUND' }, 404);
+    const origin = r.headers.get('origin');
+    const allowed = Array.isArray(bot.allowed_domains) ? bot.allowed_domains : [];
+    if (
+      !origin ||
+      (s.config?.NODE_ENV === 'production' && !validWidgetOrigin(origin)) ||
+      !allowed.some((entry) => entry === origin)
+    )
+      return json({ error: 'ORIGIN_FORBIDDEN' }, 403);
+    const publicCors = {
+      'access-control-allow-origin': origin,
+      'access-control-allow-credentials': 'false',
+      vary: 'Origin'
+    };
+    if (r.method === 'GET' && publicBot)
+      return json(
+        {
+          publicId: bot.public_id,
+          name: bot.name,
+          welcomeMessage: bot.welcome_message,
+          language: bot.language,
+          responseStyle: bot.response_style,
+          branding: bot.branding,
+          suggestedPrompts: bot.suggested_prompts
+        },
+        200,
+        publicCors
+      );
+    if (r.method === 'POST' && publicMessage) {
+      if (await limited(`public:${publicId}`, 30))
+        return json({ error: 'RATE_LIMITED' }, 429, publicCors);
+      const supplied = (body as { question?: unknown } | null)?.question;
+      const question = typeof supplied === 'string' ? supplied.trim() : '';
+      if (!question || question.length > 4000 || !s.rag)
+        return json({ error: 'INVALID_INPUT' }, 400, publicCors);
+      const systemUserId = '00000000-0000-4000-8000-000000000000';
+      const conversation = await s.database.withTenantScope(
+        { tenantId: bot.tenant_id, userId: systemUserId },
+        async (c) => {
+          const created = await c.query<{ id: string }>(
+            'INSERT INTO conversations (tenant_id,chatbot_id) VALUES (app_tenant_id(),$1) RETURNING id',
+            [bot.id]
+          );
+          await c.query(
+            "INSERT INTO messages (tenant_id,conversation_id,role,content) VALUES (app_tenant_id(),$1,'user',$2)",
+            [created.rows[0]!.id, question]
+          );
+          return created.rows[0]!.id;
+        }
+      );
+      try {
+        const answer = await s.rag.answer({
+          tenantId: bot.tenant_id,
+          userId: systemUserId,
+          chatbotId: bot.id,
+          question
+        });
+        if (answer.status === 'answered')
+          await s.database.withTenantScope({ tenantId: bot.tenant_id, userId: systemUserId }, (c) =>
+            c.query(
+              "INSERT INTO messages (tenant_id,conversation_id,role,content) VALUES (app_tenant_id(),$1,'assistant',$2)",
+              [conversation, answer.answer]
+            )
+          );
+        return json({ conversationId: conversation, ...answer }, 200, publicCors);
+      } catch (error) {
+        if (
+          error instanceof RagServiceError &&
+          ['USAGE_QUOTA_EXCEEDED', 'PROVIDER_RATE_LIMITED'].includes(error.code)
+        )
+          return json({ error: error.code }, 429, publicCors);
+        return json({ error: 'CHAT_UNAVAILABLE' }, 422, publicCors);
+      }
+    }
+    if (r.method === 'POST' && publicLead) {
+      if (await limited(`public-lead:${publicId}`, 10))
+        return json({ error: 'RATE_LIMITED' }, 429, publicCors);
+      const value = body as {
+        conversationId?: string;
+        email?: string;
+        name?: string;
+        consent?: boolean;
+      } | null;
+      if (
+        (value?.email != null && typeof value.email !== 'string') ||
+        (value?.name != null && typeof value.name !== 'string') ||
+        (value?.conversationId != null &&
+          (typeof value.conversationId !== 'string' || !uuidPattern.test(value.conversationId)))
+      )
+        return json({ error: 'INVALID_INPUT' }, 400, publicCors);
+      const email = value?.email?.trim().toLowerCase() || null;
+      const name = value?.name?.trim() || null;
+      if (
+        value?.consent !== true ||
+        (!email && !name) ||
+        (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) ||
+        (name && name.length > 160)
+      )
+        return json({ error: 'INVALID_LEAD_CONSENT' }, 400, publicCors);
+      const created = await s.database.withTenantScope(
+        { tenantId: bot.tenant_id, userId: '00000000-0000-4000-8000-000000000000' },
+        async (c) => {
+          let conversationId: string | null = null;
+          if (value.conversationId) {
+            const conversation = await c.query(
+              'SELECT id FROM conversations WHERE id=$1 AND chatbot_id=$2 AND tenant_id=app_tenant_id()',
+              [value.conversationId, bot.id]
+            );
+            if (!conversation.rows[0]) return null;
+            conversationId = value.conversationId;
+          }
+          await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+            JSON.stringify([
+              'public-lead',
+              bot.tenant_id,
+              bot.id,
+              conversationId,
+              email,
+              email ? null : name
+            ])
+          ]);
+          const existing = await c.query(
+            'SELECT id FROM leads WHERE chatbot_id=$1 AND conversation_id IS NOT DISTINCT FROM $2 AND email IS NOT DISTINCT FROM $3 AND ($3::text IS NOT NULL OR name=$4)',
+            [bot.id, conversationId, email, name]
+          );
+          if (existing.rows[0]) return false;
+          return c.query(
+            'INSERT INTO leads (tenant_id,chatbot_id,conversation_id,email,name,consented_at) VALUES (app_tenant_id(),$1,$2,$3,$4,now()) RETURNING id',
+            [bot.id, conversationId, email, name]
+          );
+        }
+      );
+      return created === null
+        ? json({ error: 'CONVERSATION_NOT_FOUND' }, 404, publicCors)
+        : created === false
+          ? json({ error: 'DUPLICATE_LEAD' }, 409, publicCors)
+          : json({ ok: true }, 201, publicCors);
+    }
+    return json({ error: 'NOT_FOUND' }, 404, publicCors);
+  }
   const token = cookieValue(r.headers.get('cookie') ?? undefined);
   const principal = token ? await s.auth.principal(token) : null;
+  if (r.method === 'GET' && url.pathname === '/v1/admin/operations') {
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    const tenantId = url.searchParams.get('tenant');
+    if (!tenantId || !uuidPattern.test(tenantId)) return json({ error: 'INVALID_INPUT' }, 400);
+    try {
+      const result = await s.monitor?.({ tenantId, userId: principal.userId });
+      return result
+        ? json(result, 200, { 'cache-control': 'no-store' })
+        : json({ error: 'MONITOR_UNAVAILABLE' }, 503);
+    } catch (error) {
+      logEvent('error', 'http.failure', { status: 503, error });
+      return json({ error: 'MONITOR_UNAVAILABLE' }, 503);
+    }
+  }
+  const providerTest = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/providers\/test$/);
+  if (providerTest && r.method === 'POST') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = providerTest[1]!;
+    if (!principal.isSuperAdmin && principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('provider-test', 5)))
+      return json({ error: 'CSRF_INVALID' }, 403);
+    const value = body as {
+      kind?: 'chat' | 'embedding';
+      provider?: string;
+      model?: string;
+      secret?: string;
+      baseUrl?: string;
+      timeoutMs?: number;
+    };
+    if (!value.kind || !value.provider || !value.model || !value.secret || !s.providers)
+      return json({ error: 'INVALID_INPUT' }, 400);
+    try {
+      approvedProviderDestination(value.provider, value.baseUrl);
+      const provider = s.providers.resolve({
+        provider: value.provider,
+        configuration: { baseUrl: value.baseUrl, timeoutMs: value.timeoutMs }
+      });
+      if (value.kind === 'embedding')
+        await provider.embed({
+          model: value.model,
+          credential: value.secret,
+          text: ['connection test']
+        });
+      else
+        await provider.answer({
+          model: value.model,
+          credential: value.secret,
+          instructions: 'Reply with a short confirmation.',
+          question: 'Connection test',
+          context: []
+        });
+      return json({ ok: true });
+    } catch (error) {
+      if (error instanceof ProviderError) {
+        const detail =
+          error.code === 'HTTP_ERROR' && error.status ? 'HTTP ' + error.status : error.code;
+        logEvent('warn', 'provider.test_error', { status: error.status ?? 422 });
+        return json({ error: 'PROVIDER_CONNECTION_FAILED: ' + detail }, 422);
+      }
+      return json({ error: 'PROVIDER_CONNECTION_FAILED' }, 422);
+    }
+  }
+  const providerItem = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/providers\/([^/]+)$/);
+  if (providerItem && ['PATCH', 'DELETE'].includes(r.method)) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = providerItem[1]!;
+    if (!principal.isSuperAdmin && principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('provider', 10))) return json({ error: 'CSRF_INVALID' }, 403);
+    if (r.method === 'DELETE') {
+      const removed = await s.database.withTenantScope(
+        { tenantId, userId: principal.userId },
+        (c) =>
+          c.query('DELETE FROM provider_credentials WHERE id=$1 AND tenant_id=app_tenant_id()', [
+            providerItem[2]
+          ])
+      );
+      return removed.rows.length ? json({ ok: true }, 204) : json({ error: 'NOT_FOUND' }, 404);
+    }
+    const value = body as { model?: string; secret?: string; baseUrl?: string; timeoutMs?: number };
+    if (!value.model?.trim()) return json({ error: 'INVALID_INPUT' }, 400);
+    const model = value.model.trim();
+    try {
+      const result = await s.database.withTenantScope(
+        { tenantId, userId: principal.userId },
+        async (c) => {
+          const existing = await c.query<{
+            provider: string;
+            encrypted_secret: Buffer;
+            configuration: { baseUrl?: string };
+          }>(
+            'SELECT provider,encrypted_secret,configuration FROM provider_credentials WHERE id=$1 AND tenant_id=app_tenant_id() FOR UPDATE',
+            [providerItem[2]]
+          );
+          if (!existing.rows[0]) return null;
+          const baseUrl = value.baseUrl ?? existing.rows[0].configuration?.baseUrl;
+          const destination = approvedProviderDestination(existing.rows[0].provider, baseUrl);
+          if (
+            !value.secret?.trim() &&
+            destination !==
+              approvedProviderDestination(
+                existing.rows[0].provider,
+                existing.rows[0].configuration?.baseUrl
+              )
+          )
+            return 'credential_required' as const;
+          if (s.providers)
+            s.providers.resolve({
+              provider: existing.rows[0].provider,
+              configuration: { baseUrl, timeoutMs: value.timeoutMs }
+            });
+          return c.query(
+            'UPDATE provider_credentials SET model=$1,encrypted_secret=$2,configuration=$3,validated_at=NULL,replaced_at=NULL WHERE id=$4 AND tenant_id=app_tenant_id() RETURNING id,kind,provider,model,configuration,validated_at,created_at',
+            [
+              model,
+              value.secret ? encryptCredential(value.secret) : existing.rows[0].encrypted_secret,
+              { baseUrl, timeoutMs: value.timeoutMs ?? undefined },
+              providerItem[2]
+            ]
+          );
+        }
+      );
+      if (result === 'credential_required') return json({ error: 'NEW_CREDENTIAL_REQUIRED' }, 422);
+      return result?.rows[0] ? json(result.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
+    } catch {
+      return json({ error: 'PROVIDER_CONFIGURATION_FAILED' }, 422);
+    }
+  }
   const providers = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/providers$/);
   if (providers) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
     const tenantId = providers[1]!;
-    if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
+    if (!principal.isSuperAdmin && principal.memberships.get(tenantId) !== 'client_owner')
       return json({ error: 'FORBIDDEN' }, 403);
     if (r.method === 'GET')
       return json(
@@ -115,6 +585,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
         model?: string;
         secret?: string;
         baseUrl?: string;
+        timeoutMs?: number;
       };
       if (!v.kind || !v.provider || !v.model || !v.secret)
         return json({ error: 'INVALID_INPUT' }, 400);
@@ -122,18 +593,24 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       if (!['openai', 'gemini', 'nvidia', 'openai-compatible'].includes(v.provider))
         return json({ error: 'UNSUPPORTED_PROVIDER' }, 400);
       try {
+        approvedProviderDestination(v.provider, v.baseUrl);
+        if (s.providers)
+          s.providers.resolve({
+            provider: v.provider,
+            configuration: { baseUrl: v.baseUrl, timeoutMs: v.timeoutMs }
+          });
         const result = await s.database.withTenantScope(
           { tenantId, userId: principal.userId },
           (c) =>
             c.query(
-              'INSERT INTO provider_credentials (tenant_id,kind,provider,model,encrypted_secret,encryption_key_id,configuration,validated_at) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6,now()) RETURNING id,kind,provider,model,configuration,validated_at',
+              'INSERT INTO provider_credentials (tenant_id,kind,provider,model,encrypted_secret,encryption_key_id,configuration) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id,kind,provider,model,configuration,validated_at',
               [
                 v.kind,
                 v.provider,
                 v.model,
                 encryptCredential(secret),
                 'aes-256-gcm-v1',
-                { baseUrl: v.baseUrl ?? null }
+                { baseUrl: v.baseUrl ?? undefined, timeoutMs: v.timeoutMs ?? undefined }
               ]
             )
         );
@@ -154,15 +631,36 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     const v = body as { question?: string };
     if (!v.question?.trim() || !s.rag) return json({ error: 'INVALID_INPUT' }, 400);
     try {
-      return json(
-        await s.rag.answer({
-          tenantId,
-          userId: principal.userId,
-          chatbotId: botId,
-          question: v.question.trim()
-        })
-      );
-    } catch {
+      const question = v.question.trim();
+      const scope = { tenantId, userId: principal.userId };
+      const answer = await s.rag.answer({ ...scope, chatbotId: botId, question });
+      const conversationId = await s.database.withTenantScope(scope, async (client) => {
+        const created = await client.query<{ id: string }>(
+          'INSERT INTO conversations(tenant_id,chatbot_id) SELECT app_tenant_id(),id FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1 RETURNING id',
+          [botId]
+        );
+        const id = created.rows[0]?.id;
+        if (!id) throw new RagServiceError('CHATBOT_UNAVAILABLE');
+        await client.query(
+          "INSERT INTO messages(tenant_id,conversation_id,role,content) VALUES(app_tenant_id(),$1,'user',$2)",
+          [id, question]
+        );
+        if (answer.status === 'answered')
+          await client.query(
+            "INSERT INTO messages(tenant_id,conversation_id,role,content) VALUES(app_tenant_id(),$1,'assistant',$2)",
+            [id, answer.answer]
+          );
+        return id;
+      });
+      return json({ ...answer, conversationId });
+    } catch (error) {
+      if (
+        error instanceof RagServiceError &&
+        ['USAGE_QUOTA_EXCEEDED', 'PROVIDER_RATE_LIMITED'].includes(error.code)
+      )
+        return json({ error: error.code }, 429);
+      if (error instanceof RagServiceError)
+        return json({ error: error.code }, error.code === 'CHATBOT_UNAVAILABLE' ? 404 : 422);
       return json({ error: 'RAG_UNAVAILABLE' }, 422);
     }
   }
@@ -185,14 +683,270 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       userCount: Number(users.rows[0]?.count ?? 0)
     });
   }
-  if (r.method === 'GET' && url.pathname === '/v1/admin/tenants') {
+  if (url.pathname === '/v1/admin/plans') {
     if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
-    const tenants = await s.database.query(
-      'SELECT id, name, slug, status, created_at FROM tenants ORDER BY created_at DESC'
+    if (r.method === 'GET')
+      return json(
+        await s.database
+          .query(
+            'SELECT id,name,billing_interval,amount_cents,limits,is_active,created_at FROM plans ORDER BY amount_cents,name'
+          )
+          .then((result) => result.rows)
+      );
+    if (r.method === 'POST') {
+      if (!csrf(r) || (await limited('admin-plan', 20)))
+        return json({ error: 'CSRF_INVALID' }, 403);
+      const parsed = planInput.safeParse(body);
+      if (!parsed.success) return json({ error: 'INVALID_INPUT' }, 400);
+      const value = parsed.data;
+      const created = await s.database.query(
+        'INSERT INTO plans (name,billing_interval,amount_cents,limits) VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT (name) DO NOTHING RETURNING id,name,billing_interval,amount_cents,limits,is_active,created_at',
+        [
+          value.name.trim(),
+          value.billingInterval,
+          value.amountCents,
+          JSON.stringify(value.limits ?? {})
+        ]
+      );
+      return created.rows[0]
+        ? json(created.rows[0], 201)
+        : json({ error: 'PLAN_NAME_IN_USE' }, 409);
+    }
+    return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+  }
+  const adminPlan = url.pathname.match(/^\/v1\/admin\/plans\/([^/]+)$/);
+  if (adminPlan && r.method === 'PATCH') {
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('admin-plan', 20))) return json({ error: 'CSRF_INVALID' }, 403);
+    const parsed = planChanges.safeParse(body);
+    if (!parsed.success || !billingId.safeParse(adminPlan[1]).success)
+      return json({ error: 'INVALID_INPUT' }, 400);
+    const value = parsed.data;
+    try {
+      const updated = await s.database.query(
+        'UPDATE plans SET name=COALESCE($1,name),amount_cents=COALESCE($2,amount_cents),limits=COALESCE($3::jsonb,limits),is_active=COALESCE($4,is_active),billing_interval=COALESCE($6,billing_interval),updated_at=now() WHERE id=$5 RETURNING id,name,billing_interval,amount_cents,limits,is_active,created_at',
+        [
+          value.name?.trim() || null,
+          value.amountCents ?? null,
+          value.limits === undefined ? null : JSON.stringify(value.limits),
+          value.isActive ?? null,
+          adminPlan[1],
+          value.billingInterval ?? null
+        ]
+      );
+      return updated.rows[0] ? json(updated.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505')
+        return json({ error: 'PLAN_NAME_IN_USE' }, 409);
+      throw error;
+    }
+  }
+  const adminSubscription = url.pathname.match(/^\/v1\/admin\/tenants\/([^/]+)\/subscription$/);
+  const adminBilling = url.pathname.match(/^\/v1\/admin\/tenants\/([^/]+)\/billing$/);
+  if (adminBilling && r.method === 'GET') {
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    const page = Number(url.searchParams.get('page') ?? '1');
+    if (
+      !billingId.safeParse(adminBilling[1]).success ||
+      !Number.isInteger(page) ||
+      page < 1 ||
+      page > 100000
+    )
+      return json({ error: 'INVALID_INPUT' }, 400);
+    const offset = (page - 1) * 25;
+    const history = await s.database.withTenantScope(
+      { tenantId: adminBilling[1]!, userId: principal.userId },
+      async (c) => {
+        const tenant = (await c.query('SELECT id,name FROM tenants WHERE id=app_tenant_id()'))
+          .rows[0];
+        if (!tenant) return null;
+        const subscriptions = await c.query(
+          `SELECT s.id,p.name AS plan_name,s.billing_interval,s.starts_at,s.ends_at,
+        CASE WHEN s.status='active' AND s.ends_at<=now() THEN 'expired'
+             WHEN s.status='active' AND s.starts_at>now() THEN 'scheduled' ELSE s.status::text END AS status
+        FROM subscriptions s LEFT JOIN plans p ON p.id=s.plan_id WHERE s.tenant_id=app_tenant_id()
+        ORDER BY s.created_at DESC,s.id LIMIT 26 OFFSET $1`,
+          [offset]
+        );
+        const invoices = await c.query(
+          'SELECT id,subscription_id,amount_cents,status,due_at,paid_at,notes,created_at FROM invoices WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id LIMIT 26 OFFSET $1',
+          [offset]
+        );
+        const payments = await c.query(
+          'SELECT id,invoice_id,amount_cents,reference,created_at FROM payment_records WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id LIMIT 26 OFFSET $1',
+          [offset]
+        );
+        return {
+          tenant,
+          subscriptions: subscriptions.rows.slice(0, 25),
+          invoices: invoices.rows.slice(0, 25),
+          payments: payments.rows.slice(0, 25),
+          hasNext: [subscriptions, invoices, payments].some((result) => result.rows.length > 25)
+        };
+      }
     );
-    return json(tenants.rows);
+    return history ? json(history) : json({ error: 'NOT_FOUND' }, 404);
+  }
+  if (adminSubscription && r.method === 'POST') {
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('admin-billing', 20)))
+      return json({ error: 'CSRF_INVALID' }, 403);
+    const parsed = subscriptionInput.safeParse(body);
+    if (!parsed.success || !billingId.safeParse(adminSubscription[1]).success)
+      return json({ error: 'INVALID_INPUT' }, 400);
+    const value = parsed.data;
+    return s.database.withTenantScope(
+      { tenantId: adminSubscription[1]!, userId: principal.userId },
+      async (c) => {
+        const tenant = await c.query('SELECT id FROM tenants WHERE id=app_tenant_id() FOR UPDATE');
+        if (!tenant.rows[0]) return json({ error: 'NOT_FOUND' }, 404);
+        const plan = await c.query<{ id: string; billing_interval: 'monthly' | 'yearly' }>(
+          'SELECT id,billing_interval FROM plans WHERE id=$1 AND is_active=true FOR SHARE',
+          [value.planId]
+        );
+        const selectedPlan = plan.rows[0];
+        if (!selectedPlan) return json({ error: 'PLAN_NOT_FOUND' }, 404);
+        const start = value.startsAt ? new Date(value.startsAt) : new Date();
+        const end = value.endsAt
+          ? new Date(value.endsAt)
+          : nextPeriod(start, selectedPlan.billing_interval);
+        if (Number.isNaN(start.valueOf()) || Number.isNaN(end.valueOf()) || end <= start)
+          return json({ error: 'INVALID_DATES' }, 400);
+        await c.query(
+          "UPDATE subscriptions SET status='cancelled',updated_at=now() WHERE tenant_id=app_tenant_id() AND status IN ('trial','active','past_due','grace_period')"
+        );
+        const result = await c.query(
+          "INSERT INTO subscriptions (tenant_id,plan_id,status,billing_interval,starts_at,ends_at) VALUES (app_tenant_id(),$1,'active',$2,$3,$4) RETURNING id,status,billing_interval,starts_at,ends_at",
+          [selectedPlan.id, selectedPlan.billing_interval, start.toISOString(), end.toISOString()]
+        );
+        await c.query(
+          "INSERT INTO audit_logs (tenant_id,actor_user_id,action,target_type,target_id,metadata) VALUES (app_tenant_id(),$1,'subscription.assigned','subscription',$2,$3::jsonb)",
+          [principal.userId, result.rows[0]!.id, JSON.stringify({ planId: selectedPlan.id })]
+        );
+        return json(result.rows[0], 201);
+      }
+    );
+  }
+  const adminInvoices = url.pathname.match(/^\/v1\/admin\/tenants\/([^/]+)\/invoices$/);
+  const adminPayment = url.pathname.match(
+    /^\/v1\/admin\/tenants\/([^/]+)\/invoices\/([^/]+)\/payments$/
+  );
+  if (adminInvoices && r.method === 'POST') {
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('admin-billing', 20)))
+      return json({ error: 'CSRF_INVALID' }, 403);
+    const parsed = invoiceInput.safeParse(body);
+    if (!parsed.success || !billingId.safeParse(adminInvoices[1]).success)
+      return json({ error: 'INVALID_INPUT' }, 400);
+    const value = parsed.data;
+    const dueAt = value.dueAt ? new Date(value.dueAt) : null;
+    const invoice = await s.database.withTenantScope(
+      { tenantId: adminInvoices[1]!, userId: principal.userId },
+      async (c) => {
+        if (!(await c.query('SELECT id FROM tenants WHERE id=app_tenant_id()')).rows[0])
+          return null;
+        if (value.subscriptionId) {
+          const subscription = await c.query(
+            'SELECT id FROM subscriptions WHERE id=$1 AND tenant_id=app_tenant_id()',
+            [value.subscriptionId]
+          );
+          if (!subscription.rows[0]) return null;
+        }
+        const result = await c.query(
+          "INSERT INTO invoices (tenant_id,subscription_id,amount_cents,status,due_at,notes) VALUES (app_tenant_id(),$1,$2,'open',$3,$4) RETURNING id,amount_cents,status,due_at,notes,created_at",
+          [
+            value.subscriptionId ?? null,
+            value.amountCents,
+            dueAt?.toISOString() ?? null,
+            value.notes?.trim() || null
+          ]
+        );
+        await c.query(
+          "INSERT INTO audit_logs (tenant_id,actor_user_id,action,target_type,target_id) VALUES (app_tenant_id(),$1,'invoice.created','invoice',$2)",
+          [principal.userId, result.rows[0]!.id]
+        );
+        return result.rows[0];
+      }
+    );
+    return invoice ? json(invoice, 201) : json({ error: 'SUBSCRIPTION_NOT_FOUND' }, 404);
+  }
+  if (adminPayment && r.method === 'POST') {
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('admin-billing', 20)))
+      return json({ error: 'CSRF_INVALID' }, 403);
+    const parsed = paymentInput.safeParse(body);
+    if (
+      !parsed.success ||
+      !billingId.safeParse(adminPayment[1]).success ||
+      !billingId.safeParse(adminPayment[2]).success
+    )
+      return json({ error: 'INVALID_INPUT' }, 400);
+    const value = parsed.data;
+    const payment = await s.database.withTenantScope(
+      { tenantId: adminPayment[1]!, userId: principal.userId },
+      async (c) => {
+        const invoice = await c.query<{ id: string; amount_cents: number; status: string }>(
+          'SELECT id,amount_cents,status FROM invoices WHERE id=$1 AND tenant_id=app_tenant_id() FOR UPDATE',
+          [adminPayment[2]]
+        );
+        const row = invoice.rows[0];
+        if (!row || row.status !== 'open' || row.amount_cents !== value.amountCents) return null;
+        const record = await c.query(
+          'INSERT INTO payment_records (tenant_id,invoice_id,amount_cents,reference,recorded_by) VALUES (app_tenant_id(),$1,$2,$3,$4) RETURNING id,amount_cents,reference,created_at',
+          [row.id, value.amountCents, value.reference?.trim() || null, principal.userId]
+        );
+        await c.query("UPDATE invoices SET status='paid',paid_at=now() WHERE id=$1", [row.id]);
+        await c.query(
+          "INSERT INTO audit_logs (tenant_id,actor_user_id,action,target_type,target_id) VALUES (app_tenant_id(),$1,'payment.recorded','invoice',$2)",
+          [principal.userId, row.id]
+        );
+        return record.rows[0];
+      }
+    );
+    return payment ? json(payment, 201) : json({ error: 'INVOICE_NOT_PAYABLE' }, 409);
+  }
+  if (r.method === 'GET' && ['/v1/admin/tenants', '/v1/admin/audit'].includes(url.pathname)) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    return url.pathname === '/v1/admin/tenants'
+      ? listTenants(s.database, url.searchParams)
+      : listAudit(s.database, token!, url.searchParams);
   }
   const tenantDetail = url.pathname.match(/^\/v1\/admin\/tenants\/([^/]+)$/);
+  if (tenantDetail) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    if (!principal.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    if (!uuidPattern.test(tenantDetail[1]!)) return json({ error: 'NOT_FOUND' }, 404);
+  }
+  if (r.method === 'PATCH' && tenantDetail?.[1]) {
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('admin-tenant', 20)))
+      return json({ error: 'CSRF_INVALID' }, 403);
+    const status = (body as { status?: string } | null)?.status;
+    if (status !== 'active' && status !== 'suspended')
+      return json({ error: 'INVALID_STATUS' }, 400);
+    const updated = await s.database.withTenantScope(
+      { tenantId: tenantDetail[1], userId: principal.userId },
+      async (c) => {
+        const changed = await c.query<{ id: string; status: string }>(
+          'UPDATE tenants SET status=$1,updated_at=now() WHERE id=app_tenant_id() RETURNING id,status',
+          [status]
+        );
+        if (!changed.rows[0]) return null;
+        await c.query(
+          "INSERT INTO audit_logs (tenant_id,actor_user_id,action,target_type,target_id,metadata) VALUES (app_tenant_id(),$1,$2,'tenant',$3,$4::jsonb)",
+          [
+            principal.userId,
+            status === 'suspended' ? 'tenant.suspended' : 'tenant.activated',
+            tenantDetail[1],
+            JSON.stringify({ status })
+          ]
+        );
+        return changed.rows[0];
+      }
+    );
+    return updated ? json(updated) : json({ error: 'NOT_FOUND' }, 404);
+  }
   if (r.method === 'GET' && tenantDetail?.[1]) {
     if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
     const tenant = await s.database.query<{
@@ -202,14 +956,39 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       status: string;
     }>('SELECT id, name, slug, status FROM tenants WHERE id = $1', [tenantDetail[1]]);
     if (!tenant.rows[0]) return json({ error: 'NOT_FOUND' }, 404);
-    const members = await s.database.withTenantScope(
+    const details = await s.database.withTenantScope(
       { tenantId: tenantDetail[1], userId: principal.userId },
-      (c) =>
-        c.query<{ user_id: string; email: string; role: string; status: string }>(
+      async (c) => {
+        const members = await c.query<{
+          user_id: string;
+          email: string;
+          role: string;
+          status: string;
+        }>(
           'SELECT m.user_id, u.email, m.role, m.status FROM tenant_memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=app_tenant_id() ORDER BY u.email'
-        )
+        );
+        return { members: members.rows, usage: await tenantUsage(c) };
+      }
     );
-    return json({ ...tenant.rows[0], members: members.rows });
+    return json({ ...tenant.rows[0], ...details });
+  }
+  const billing = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/billing$/);
+  if (billing && r.method === 'GET') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = billing[1]!;
+    if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
+      return json({ error: 'FORBIDDEN' }, 403);
+    return json(
+      await s.database.withTenantScope({ tenantId, userId: principal.userId }, async (c) => {
+        const subscription = await c.query(
+          'SELECT s.id,s.status,s.billing_interval,s.starts_at,s.ends_at,p.name AS plan_name,p.amount_cents,p.limits FROM subscriptions s LEFT JOIN plans p ON p.id=s.plan_id WHERE s.tenant_id=app_tenant_id() ORDER BY s.created_at DESC LIMIT 1'
+        );
+        const invoices = await c.query(
+          'SELECT id,amount_cents,status,due_at,paid_at,notes,created_at FROM invoices WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC LIMIT 50'
+        );
+        return { subscription: subscription.rows[0] ?? null, invoices: invoices.rows };
+      })
+    );
   }
   const workspace = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/workspace$/);
   if (r.method === 'GET' && workspace?.[1]) {
@@ -219,17 +998,23 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     const value = await s.database.withTenantScope(
       { tenantId: workspace[1], userId: principal.userId },
       async (c) => {
-        const [bots, documents, members] = await Promise.all([
+        const [bots, documents, indexedDocuments, members, conversations] = await Promise.all([
           c.query<{ count: string }>('SELECT count(*)::text AS count FROM chatbots'),
           c.query<{ count: string }>(
             'SELECT count(*)::text AS count FROM documents WHERE deleted_at IS NULL'
           ),
-          c.query<{ count: string }>('SELECT count(*)::text AS count FROM tenant_memberships')
+          c.query<{ count: string }>(
+            "SELECT count(*)::text AS count FROM documents WHERE deleted_at IS NULL AND status='indexed'"
+          ),
+          c.query<{ count: string }>('SELECT count(*)::text AS count FROM tenant_memberships'),
+          c.query<{ count: string }>('SELECT count(*)::text AS count FROM conversations')
         ]);
         return {
           chatbotCount: Number(bots.rows[0]?.count ?? 0),
           documentCount: Number(documents.rows[0]?.count ?? 0),
-          memberCount: Number(members.rows[0]?.count ?? 0)
+          indexedDocumentCount: Number(indexedDocuments.rows[0]?.count ?? 0),
+          memberCount: Number(members.rows[0]?.count ?? 0),
+          conversationCount: Number(conversations.rows[0]?.count ?? 0)
         };
       }
     );
@@ -246,20 +1031,300 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     item = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/members\/([^/]+)$/),
     invite = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/invitations$/);
   const documents = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/documents$/);
+  const leads = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/leads$/);
+  const lead = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/leads\/([^/]+)$/);
+  const handoffs = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/handoffs$/);
+  const handoff = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/handoffs\/([^/]+)$/);
+  if (leads || lead || handoffs || handoff) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = leads?.[1] ?? lead?.[1] ?? handoffs?.[1] ?? handoff?.[1];
+    if (!tenantId || (!principal.isSuperAdmin && !principal.memberships.has(tenantId)))
+      return json({ error: 'FORBIDDEN' }, 403);
+    const access = { tenantId, userId: principal.userId };
+    if (r.method === 'GET' && leads) {
+      const q = url.searchParams.get('q')?.trim() ?? '';
+      return json(
+        await s.database.withTenantScope(access, (c) =>
+          c
+            .query(
+              "SELECT id,email,name,consented_at,status,notes,created_at FROM leads WHERE ($1='' OR email ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%') ORDER BY created_at DESC LIMIT 100",
+              [q]
+            )
+            .then((x) => x.rows)
+        )
+      );
+    }
+    if (r.method === 'GET' && handoffs)
+      return json(
+        await s.database.withTenantScope(access, (c) =>
+          c
+            .query(
+              'SELECT h.id,h.conversation_id,h.assigned_to,h.status,h.internal_notes,h.resolved_at,h.created_at FROM handoff_requests h ORDER BY h.created_at DESC LIMIT 100'
+            )
+            .then((x) => x.rows)
+        )
+      );
+    if (!csrf(r) || (await limited('lead-handoff', 30)))
+      return json({ error: 'CSRF_INVALID' }, 403);
+    const value = body as {
+      status?: string;
+      notes?: string;
+      assignedTo?: string | null;
+      conversationId?: string;
+    };
+    if (r.method === 'PATCH' && lead) {
+      if (!['new', 'contacted', 'qualified', 'closed'].includes(value.status ?? ''))
+        return json({ error: 'INVALID_INPUT' }, 400);
+      const result = await s.database.withTenantScope(access, (c) =>
+        c.query(
+          'UPDATE leads SET status=$1,notes=COALESCE($2,notes),updated_at=now() WHERE id=$3 AND tenant_id=app_tenant_id() RETURNING id,status,notes',
+          [value.status, value.notes?.slice(0, 4000) ?? null, lead[2]]
+        )
+      );
+      return result.rows[0] ? json(result.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
+    }
+    if (r.method === 'POST' && handoffs) {
+      if (!value.conversationId) return json({ error: 'INVALID_INPUT' }, 400);
+      const result = await s.database.withTenantScope(access, async (c) => {
+        const conversation = await c.query(
+          'SELECT id FROM conversations WHERE id=$1 AND tenant_id=app_tenant_id()',
+          [value.conversationId]
+        );
+        if (!conversation.rows[0]) return null;
+        return c.query(
+          'INSERT INTO handoff_requests (tenant_id,conversation_id,internal_notes) VALUES (app_tenant_id(),$1,$2) ON CONFLICT (conversation_id) DO NOTHING RETURNING id,conversation_id,status,internal_notes,created_at',
+          [value.conversationId, value.notes?.slice(0, 4000) ?? '']
+        );
+      });
+      return result?.rows[0]
+        ? json(result.rows[0], 201)
+        : json({ error: 'HANDOFF_EXISTS_OR_CONVERSATION_NOT_FOUND' }, 409);
+    }
+    if (r.method === 'PATCH' && handoff) {
+      if (!['open', 'assigned', 'resolved', 'closed'].includes(value.status ?? ''))
+        return json({ error: 'INVALID_INPUT' }, 400);
+      const result = await s.database.withTenantScope(access, (c) =>
+        c.query(
+          "UPDATE handoff_requests SET status=$1::handoff_status,assigned_to=$2,internal_notes=COALESCE($3,internal_notes),resolved_at=CASE WHEN $1::handoff_status IN ('resolved','closed') THEN COALESCE(resolved_at,now()) ELSE NULL END,updated_at=now() WHERE id=$4 AND tenant_id=app_tenant_id() AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM tenant_memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=app_tenant_id() AND m.user_id=$2 AND m.status='active' AND u.status='active')) RETURNING id,status,assigned_to,internal_notes,resolved_at",
+          [value.status, value.assignedTo ?? null, value.notes?.slice(0, 4000) ?? null, handoff[2]]
+        )
+      );
+      return result.rows[0] ? json(result.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
+    }
+  }
+  const conversations = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/conversations$/);
+  const conversation = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/conversations\/([^/]+)$/);
+  if (conversations || conversation) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = conversations?.[1] ?? conversation?.[1];
+    if (!tenantId || (!principal.isSuperAdmin && !principal.memberships.has(tenantId)))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== 'GET') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    const access = { tenantId, userId: principal.userId };
+    if (conversation) {
+      const result = await s.database.withTenantScope(access, async (c) => {
+        const header = await c.query<{
+          id: string;
+          chatbot_id: string;
+          chatbot_name: string;
+          created_at: string;
+        }>(
+          'SELECT c.id,c.chatbot_id,b.name AS chatbot_name,c.created_at FROM conversations c JOIN chatbots b ON b.id=c.chatbot_id WHERE c.id=$1 AND c.tenant_id=app_tenant_id()',
+          [conversation[2]]
+        );
+        if (!header.rows[0]) return null;
+        const messages = await c.query<{
+          id: string;
+          role: string;
+          content: string;
+          created_at: string;
+        }>(
+          'SELECT id,role,content,created_at FROM messages WHERE conversation_id=$1 AND tenant_id=app_tenant_id() ORDER BY created_at ASC,id ASC',
+          [conversation[2]]
+        );
+        return { ...header.rows[0], messages: messages.rows };
+      });
+      return result ? json(result) : json({ error: 'NOT_FOUND' }, 404);
+    }
+    const query = url.searchParams.get('q')?.trim() ?? '';
+    const requestedLimit = Number(url.searchParams.get('limit') ?? '25');
+    const limit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 100) : 25;
+    const rows = await s.database.withTenantScope(access, (c) =>
+      c
+        .query<{
+          id: string;
+          chatbot_id: string;
+          chatbot_name: string;
+          created_at: string;
+          message_count: string;
+          last_message_at: string | null;
+        }>(
+          `SELECT c.id,c.chatbot_id,b.name AS chatbot_name,c.created_at,count(m.id)::text AS message_count,max(m.created_at) AS last_message_at
+           FROM conversations c JOIN chatbots b ON b.id=c.chatbot_id
+           LEFT JOIN messages m ON m.conversation_id=c.id AND m.tenant_id=app_tenant_id()
+           WHERE c.tenant_id=app_tenant_id() AND ($1='' OR EXISTS (SELECT 1 FROM messages search_message WHERE search_message.conversation_id=c.id AND search_message.tenant_id=app_tenant_id() AND search_message.content ILIKE '%' || $1 || '%'))
+           GROUP BY c.id,b.name ORDER BY max(m.created_at) DESC NULLS LAST,c.created_at DESC LIMIT $2`,
+          [query, limit]
+        )
+        .then((result) => result.rows)
+    );
+    return json(rows);
+  }
+  const sources = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/knowledge-sources$/);
+  const sourceItem = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/knowledge-sources\/([^/]+)$/);
+  if (sources || sourceItem) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = sources?.[1] ?? sourceItem?.[1];
+    if (!tenantId || (!principal.isSuperAdmin && !principal.memberships.has(tenantId)))
+      return json({ error: 'FORBIDDEN' }, 403);
+    const access = { tenantId, userId: principal.userId };
+    if (r.method === 'GET' && sources)
+      return json(
+        await s.database.withTenantScope(access, (c) =>
+          c
+            .query(
+              'SELECT ks.id,ks.name,ks.chatbot_id,ks.created_at,count(d.id)::text AS document_count FROM knowledge_sources ks LEFT JOIN documents d ON d.knowledge_source_id=ks.id AND d.deleted_at IS NULL WHERE ks.tenant_id=app_tenant_id() GROUP BY ks.id ORDER BY ks.created_at DESC'
+            )
+            .then((x) => x.rows)
+        )
+      );
+    if (!csrf(r) || (await limited('knowledge-source', 20)))
+      return json({ error: 'CSRF_INVALID' }, 403);
+    const value = body as { name?: string; chatbotId?: string | null };
+    if (r.method === 'POST' && sources) {
+      if (!value.name?.trim()) return json({ error: 'INVALID_INPUT' }, 400);
+      const name = value.name.trim();
+      const created = await s.database.withTenantScope(access, (c) =>
+        c.query(
+          'INSERT INTO knowledge_sources (tenant_id,chatbot_id,name) VALUES (app_tenant_id(),$1,$2) RETURNING id,name,chatbot_id,created_at',
+          [value.chatbotId ?? null, name]
+        )
+      );
+      return json(created.rows[0], 201);
+    }
+    if (r.method === 'PATCH' && sourceItem) {
+      if (!value.name?.trim()) return json({ error: 'INVALID_INPUT' }, 400);
+      const name = value.name.trim();
+      const updated = await s.database.withTenantScope(access, (c) =>
+        c.query(
+          'UPDATE knowledge_sources SET name=$1,chatbot_id=$2 WHERE id=$3 AND tenant_id=app_tenant_id() RETURNING id,name,chatbot_id,created_at',
+          [name, value.chatbotId ?? null, sourceItem[2]]
+        )
+      );
+      return updated.rows[0] ? json(updated.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
+    }
+    if (r.method === 'DELETE' && sourceItem) {
+      const removed = await s.database.withTenantScope(access, (c) =>
+        c.query('DELETE FROM knowledge_sources WHERE id=$1 AND tenant_id=app_tenant_id()', [
+          sourceItem[2]
+        ])
+      );
+      return removed.rows.length ? json({ ok: true }, 204) : json({ error: 'NOT_FOUND' }, 404);
+    }
+  }
   const processDocument = url.pathname.match(
     /^\/v1\/tenants\/([^/]+)\/documents\/([^/]+)\/process$/
   );
-  if (processDocument && r.method === 'POST') {
+  const retryDocument = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/documents\/([^/]+)\/retry$/);
+  const reindexDocument = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/documents\/([^/]+)\/reindex$/
+  );
+  const deleteDocument = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/documents\/([^/]+)$/);
+  if ((processDocument || retryDocument || reindexDocument) && r.method === 'POST') {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
-    const tenantId = processDocument[1]!;
+    const match = processDocument ?? retryDocument ?? reindexDocument;
+    const tenantId = match![1]!;
     if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
       return json({ error: 'FORBIDDEN' }, 403);
     if (!csrf(r) || (await limited('process', 10))) return json({ error: 'CSRF_INVALID' }, 403);
-    if (!s.documentWorker) return json({ error: 'WORKER_UNCONFIGURED' }, 503);
+    if (!s.documentQueue) return json({ error: 'WORKER_UNCONFIGURED' }, 503);
     try {
-      return json(await s.documentWorker.process(tenantId, principal.userId, processDocument[2]!));
+      const documentId = match![2]!;
+      const eligible = await s.database.withTenantScope(
+        { tenantId, userId: principal.userId },
+        async (c) => {
+          const lock = await c.query<{ owned: boolean }>(
+            'SELECT pg_try_advisory_xact_lock(' + documentLockKey + ') AS owned',
+            [tenantId, documentId]
+          );
+          if (!lock.rows[0]?.owned) return false;
+          const row = await c.query<{ id: string; status: string; error_code: string | null }>(
+            'SELECT id,status,error_code FROM documents WHERE id=$1 AND tenant_id=app_tenant_id() AND deleted_at IS NULL FOR UPDATE',
+            [documentId]
+          );
+          if (
+            !row.rows[0] ||
+            ['UPLOAD_INCOMPLETE', 'DELETE_FAILED'].includes(row.rows[0].error_code ?? '') ||
+            ['deleting', 'deleted'].includes(row.rows[0].status)
+          )
+            return false;
+          if (retryDocument && row.rows[0].status !== 'failed') return false;
+          await c.query(
+            "UPDATE documents SET status='queued',progress=0,error_code=NULL,error_message=NULL,updated_at=now() WHERE id=$1",
+            [documentId]
+          );
+          return true;
+        }
+      );
+      if (!eligible) return json({ error: 'DOCUMENT_NOT_READY' }, 409);
+      const job = await s.documentQueue.enqueue({
+        tenantId,
+        userId: principal.userId,
+        documentId,
+        // A previous indexed delivery may still be awaiting its Redis acknowledgement.
+        schedulingId: crypto.randomUUID()
+      });
+      return json({ id: documentId, jobId: job.id, status: 'queued' }, 202);
     } catch {
-      return json({ error: 'PROCESSING_FAILED' }, 422);
+      return json({ error: 'PROCESSING_QUEUE_FAILED' }, 422);
+    }
+  }
+  if (deleteDocument && r.method === 'DELETE') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = deleteDocument[1]!;
+    if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r) || (await limited('document-delete', 10)))
+      return json({ error: 'CSRF_INVALID' }, 403);
+    if (!s.storage) return json({ error: 'STORAGE_UNCONFIGURED' }, 503);
+    const document = await s.database.withTenantScope(
+      { tenantId, userId: principal.userId },
+      async (c) => {
+        const lock = await c.query<{ owned: boolean }>(
+          'SELECT pg_try_advisory_xact_lock(' + documentLockKey + ') AS owned',
+          [tenantId, deleteDocument[2]]
+        );
+        if (!lock.rows[0]?.owned) return 'busy' as const;
+        const result = await c.query<{ id: string; storage_key: string }>(
+          'SELECT id,storage_key FROM documents WHERE id=$1 AND tenant_id=app_tenant_id() AND deleted_at IS NULL FOR UPDATE',
+          [deleteDocument[2]]
+        );
+        const row = result.rows[0];
+        if (!row) return null;
+        await c.query("UPDATE documents SET status='deleting',updated_at=now() WHERE id=$1", [
+          row.id
+        ]);
+        return row;
+      }
+    );
+    if (document === 'busy') return json({ error: 'DOCUMENT_NOT_READY' }, 409);
+    if (!document) return json({ error: 'NOT_FOUND' }, 404);
+    try {
+      if (document.storage_key !== s.storage.keyFor(tenantId, document.id))
+        throw new Error('Document storage key does not match its owner');
+      await s.storage.remove(document.storage_key);
+      await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+        c.query('DELETE FROM documents WHERE id=$1 AND tenant_id=app_tenant_id()', [document.id])
+      );
+      return json({ ok: true }, 204);
+    } catch {
+      await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+        c.query(
+          "UPDATE documents SET status='failed',error_code='DELETE_FAILED',error_message='Private storage cleanup failed' WHERE id=$1",
+          [document.id]
+        )
+      );
+      return json({ error: 'DELETE_FAILED' }, 422);
     }
   }
   if (documents) {
@@ -283,31 +1348,86 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       try {
         const form = await r.formData();
         const file = form.get('file');
-        if (!(file instanceof File)) return json({ error: 'INVALID_UPLOAD' }, 400);
+        if (!uploadedFile(file)) return json({ error: 'INVALID_UPLOAD' }, 400);
         validateDocument({ name: file.name, contentType: file.type, size: file.size });
-        const created: { rows: { id: string }[] } = await s.database.withTenantScope(
+        const chatbotId = form.get('chatbotId');
+        const replacesDocumentId = form.get('replacesDocumentId');
+        const storage = s.storage;
+        const id = crypto.randomUUID();
+        const key = storage.keyFor(tenantId, id);
+        const stored = await s.database.withDocumentLock(
           { tenantId, userId: principal.userId },
-          (c) =>
-            c.query<{ id: string }>(
-              "INSERT INTO documents (tenant_id,storage_key,filename,mime_type,byte_size,status,progress) VALUES (app_tenant_id(),$1,$2,$3,$4,'queued',0) RETURNING id",
-              ['pending', file.name, file.type, file.size]
-            )
+          id,
+          async (transaction) => {
+            await transaction(async (c) => {
+              await enforcePlanLimit(c, 'documents', 1);
+              await enforcePlanLimit(c, 'storageBytes', file.size);
+              const botId = typeof chatbotId === 'string' && chatbotId ? chatbotId : null;
+              if (botId) {
+                const bot = await c.query(
+                  'SELECT id FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id()',
+                  [botId]
+                );
+                if (!bot.rows[0]) throw new Error('Unknown chatbot');
+              }
+              const replacement =
+                typeof replacesDocumentId === 'string' && replacesDocumentId
+                  ? replacesDocumentId
+                  : null;
+              if (replacement) {
+                const prior = await c.query(
+                  'SELECT id FROM documents WHERE id=$1 AND tenant_id=app_tenant_id() AND deleted_at IS NULL',
+                  [replacement]
+                );
+                if (!prior.rows[0]) throw new Error('Unknown replacement document');
+              }
+              const source = await c.query<{ id: string }>(
+                'INSERT INTO knowledge_sources (tenant_id,chatbot_id,name) VALUES (app_tenant_id(),$1,$2) RETURNING id',
+                [botId, file.name]
+              );
+              await c.query(
+                "INSERT INTO documents (id,tenant_id,knowledge_source_id,replaces_document_id,storage_key,filename,mime_type,byte_size,status,progress,error_code,error_message) VALUES ($1,app_tenant_id(),$2,$3,$4,$5,$6,$7,'queued',0,'UPLOAD_INCOMPLETE','Upload not confirmed; remove and upload again.')",
+                [id, source.rows[0]!.id, replacement, key, file.name, file.type, file.size]
+              );
+            });
+            try {
+              await storage.put({
+                tenantId,
+                documentId: id,
+                contentType: file.type,
+                bytes: new Uint8Array(await file.arrayBuffer())
+              });
+            } catch {
+              // A timed-out PUT may already exist. Keep its exact key for idempotent deletion.
+              await transaction((c) =>
+                c.query(
+                  "UPDATE documents SET status='failed',error_code='UPLOAD_INCOMPLETE',updated_at=now() WHERE id=$1 AND tenant_id=app_tenant_id()",
+                  [id]
+                )
+              );
+              return false;
+            }
+            await transaction((c) =>
+              c.query(
+                'UPDATE documents SET error_code=NULL,error_message=NULL,updated_at=now() WHERE id=$1 AND tenant_id=app_tenant_id()',
+                [id]
+              )
+            );
+            return true;
+          }
         );
-        const id = created.rows[0]!.id;
-        const stored = await s.storage.put({
+        if (!stored) return json({ id, error: 'STORAGE_UPLOAD_FAILED' }, 503);
+        if (!s.documentQueue)
+          return json({ id, status: 'queued', error: 'WORKER_UNCONFIGURED' }, 202);
+        const job = await s.documentQueue.enqueue({
           tenantId,
-          documentId: id,
-          contentType: file.type,
-          bytes: new Uint8Array(await file.arrayBuffer())
+          userId: principal.userId,
+          documentId: id
         });
-        await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
-          c.query(
-            "UPDATE documents SET storage_key=$1,status='extracting',progress=10 WHERE id=$2 AND tenant_id=app_tenant_id()",
-            [stored.key, id]
-          )
-        );
-        return json({ id, status: 'extracting' }, 201);
-      } catch {
+        return json({ id, jobId: job.id, status: 'queued' }, 202);
+      } catch (error) {
+        if (error instanceof PlanLimitError)
+          return json({ error: 'PLAN_LIMIT_EXCEEDED', resource: error.resource }, 429);
         return json({ error: 'INVALID_UPLOAD' }, 400);
       }
     }
@@ -326,7 +1446,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           await s.database.withTenantScope(access, (c) =>
             c
               .query(
-                'SELECT id, public_id, name, welcome_message, language, instructions, response_style, branding, is_active, created_at FROM chatbots ORDER BY created_at DESC'
+                'SELECT id, public_id, name, welcome_message, language, instructions, response_style, branding, allowed_domains, is_active, created_at FROM chatbots ORDER BY created_at DESC'
               )
               .then((x) => x.rows)
           )
@@ -344,20 +1464,27 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
         };
         const name = v.name?.trim();
         if (!name) return json({ error: 'INVALID_INPUT' }, 400);
-        const result = await s.database.withTenantScope(access, (c) =>
-          c.query(
-            'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id, public_id, name, is_active',
-            [
-              name,
-              v.welcomeMessage?.trim() || 'How can I help you today?',
-              v.language?.trim() || 'en',
-              v.instructions?.trim() || '',
-              v.responseStyle?.trim() || 'professional',
-              v.branding ?? {}
-            ]
-          )
-        );
-        return json(result.rows[0], 201);
+        try {
+          const result = await s.database.withTenantScope(access, async (c) => {
+            await enforcePlanLimit(c, 'chatbots', 1);
+            return c.query(
+              'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id, public_id, name, is_active',
+              [
+                name,
+                v.welcomeMessage?.trim() || 'How can I help you today?',
+                v.language?.trim() || 'en',
+                v.instructions?.trim() || '',
+                v.responseStyle?.trim() || 'professional',
+                v.branding ?? {}
+              ]
+            );
+          });
+          return json(result.rows[0], 201);
+        } catch (error) {
+          if (error instanceof PlanLimitError)
+            return json({ error: 'PLAN_LIMIT_EXCEEDED', resource: error.resource }, 429);
+          throw error;
+        }
       }
       if (r.method === 'PATCH' && bot && body) {
         const v = body as {
@@ -368,10 +1495,28 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           responseStyle?: string;
           branding?: unknown;
           isActive?: boolean;
+          allowedDomains?: string[];
         };
+        if (
+          v.allowedDomains !== undefined &&
+          (!Array.isArray(v.allowedDomains) ||
+            v.allowedDomains.some((domain) => {
+              try {
+                const parsed = new URL(domain);
+                return (
+                  (s.config?.NODE_ENV === 'production' && !validWidgetOrigin(domain)) ||
+                  !['http:', 'https:'].includes(parsed.protocol) ||
+                  parsed.origin !== domain
+                );
+              } catch {
+                return true;
+              }
+            }))
+        )
+          return json({ error: 'INVALID_ALLOWED_DOMAINS' }, 400);
         const updated = await s.database.withTenantScope(access, (c) =>
           c.query(
-            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),updated_at=now() WHERE id=$8 AND tenant_id=app_tenant_id() RETURNING id,name,is_active',
+            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),allowed_domains=COALESCE($8::jsonb,allowed_domains),updated_at=now() WHERE id=$9 AND tenant_id=app_tenant_id() RETURNING id,public_id,name,is_active,allowed_domains',
             [
               v.name?.trim() || null,
               v.welcomeMessage?.trim() || null,
@@ -380,6 +1525,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
               v.responseStyle?.trim() || null,
               v.branding ?? null,
               v.isActive ?? null,
+              v.allowedDomains === undefined ? null : JSON.stringify(v.allowedDomains),
               bot[2]
             ]
           )
@@ -409,7 +1555,15 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       }
       if (invite?.[1] && r.method === 'POST' && body) {
         const v = body as { email?: string; role?: string };
-        await s.memberships.invite(principal, invite[1], v.email ?? '', v.role ?? '', s.mail);
+        if (!s.config?.APP_BASE_URL) return json({ error: 'MAIL_UNAVAILABLE' }, 503);
+        await s.memberships.invite(
+          principal,
+          invite[1],
+          v.email ?? '',
+          v.role ?? '',
+          s.mail,
+          s.config.APP_BASE_URL
+        );
         return json({ ok: true }, 201);
       }
       if (item?.[1] && r.method === 'PATCH' && body) {
@@ -422,7 +1576,8 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
         await s.memberships.remove(principal, item[1], item[2]!);
         return json({ ok: true }, 204);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof MailDeliveryError) return json({ error: 'MAIL_UNAVAILABLE' }, 503);
       return json({ error: 'FORBIDDEN' }, 403);
     }
   }

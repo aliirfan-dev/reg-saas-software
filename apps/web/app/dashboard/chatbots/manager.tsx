@@ -1,4 +1,6 @@
 'use client';
+import { tenantFetch } from '../../../lib/tenant-fetch';
+
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 type Bot = {
@@ -8,19 +10,26 @@ type Bot = {
   language: string;
   instructions: string;
   response_style: string;
+  public_id: string;
+  allowed_domains: string[];
   is_active: boolean;
 };
 export default function BotManager({
   tenantId,
-  initialBots
+  initialBots,
+  publicRuntimeApi
 }: {
   tenantId: string;
   initialBots: Bot[];
+  publicRuntimeApi: string | undefined;
 }) {
   const [bots, setBots] = useState(initialBots);
   const [name, setName] = useState('');
   const [welcome, setWelcome] = useState('How can I help you today?');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [selectedWidget, setSelectedWidget] = useState<Bot | null>(null);
+  const [domains, setDomains] = useState('');
   const router = useRouter();
   async function call(path: string, method: string, body?: unknown) {
     const init: RequestInit = {
@@ -28,7 +37,7 @@ export default function BotManager({
       headers: { 'content-type': 'application/json' }
     };
     if (body) init.body = JSON.stringify(body);
-    const r = await fetch(`/api/tenants/${tenantId}/chatbots${path}`, init);
+    const r = await tenantFetch(`/api/tenants/${tenantId}/chatbots${path}`, init);
     if (!r.ok) throw new Error();
     return r.status === 204 ? null : r.json();
   }
@@ -49,6 +58,45 @@ export default function BotManager({
       router.refresh();
     } catch {
       setError('Unable to update chatbot.');
+    }
+  }
+  function openWidgetSettings(b: Bot) {
+    setError('');
+    setNotice('');
+    setSelectedWidget(b);
+    setDomains((b.allowed_domains ?? []).join('\n'));
+  }
+  async function saveWidgetSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedWidget) return;
+    const allowedDomains = domains
+      .split(/[\n,]/)
+      .map((domain) => domain.trim())
+      .filter(Boolean);
+    try {
+      for (const domain of allowedDomains) {
+        const parsed = new URL(domain);
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== domain)
+          throw new Error('Use complete origins, for example https://www.example.com.');
+      }
+      const updated = await call(`/${selectedWidget.id}`, 'PATCH', { allowedDomains });
+      const next = { ...selectedWidget, ...updated } as Bot;
+      setBots(bots.map((bot) => (bot.id === next.id ? next : bot)));
+      setSelectedWidget(next);
+      setNotice('Allowed domains saved.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to save allowed domains.');
+    }
+  }
+  async function copySnippet() {
+    if (!selectedWidget || !publicRuntimeApi) return;
+    const widgetUrl = `${window.location.origin}/widget.js`;
+    const snippet = `<script src="${widgetUrl}" data-bot="${selectedWidget.public_id}" data-api="${publicRuntimeApi}"></script>`;
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setNotice('Embed snippet copied.');
+    } catch {
+      setError('Clipboard access was blocked. Copy the snippet from the field below.');
     }
   }
   async function remove(b: Bot) {
@@ -100,6 +148,7 @@ export default function BotManager({
               </span>
               <section>
                 <button onClick={() => toggle(b)}>{b.is_active ? 'Disable' : 'Enable'}</button>
+                <button onClick={() => openWidgetSettings(b)}>Widget settings</button>
                 <button className="danger" onClick={() => remove(b)}>
                   Delete
                 </button>
@@ -107,6 +156,40 @@ export default function BotManager({
             </div>
           ))}
         </div>
+      )}
+      {selectedWidget && (
+        <section className="panel widget-settings">
+          <h2>Public widget · {selectedWidget.name}</h2>
+          <p>
+            Only the exact origins below can load this active chatbot. Add your local site as its
+            full origin during development.
+          </p>
+          <form className="botform" onSubmit={saveWidgetSettings}>
+            <textarea
+              aria-label="Allowed website origins"
+              value={domains}
+              onChange={(e) => setDomains(e.target.value)}
+              placeholder={'https://www.example.com\nhttp://localhost:3000'}
+              rows={4}
+            />
+            <button>Save allowed domains</button>
+          </form>
+          <p>
+            {selectedWidget.is_active
+              ? 'The public runtime is enabled.'
+              : 'Enable this chatbot before the public runtime can respond.'}
+          </p>
+          {publicRuntimeApi ? (
+            <>
+              <p>Paste this before your site&apos;s closing body tag:</p>
+              <code className="embed-snippet">{`<script src="${typeof window === 'undefined' ? '/widget.js' : `${window.location.origin}/widget.js`}" data-bot="${selectedWidget.public_id}" data-api="${publicRuntimeApi}"></script>`}</code>
+              <button onClick={copySnippet}>Copy installation snippet</button>
+            </>
+          ) : (
+            <p className="error">Public API URL is not configured for this deployment.</p>
+          )}
+          {notice && <p className="success">{notice}</p>}
+        </section>
       )}
     </>
   );

@@ -20,7 +20,7 @@ Implemented: PostgreSQL/pgvector migration and RLS baseline; Argon2id password v
 
 Available API routes: `POST /v1/auth/login`, `POST /v1/auth/logout`, `POST /v1/auth/password-reset/request`, `POST /v1/auth/password-reset/confirm`, `GET /v1/tenants/:tenantId/members`, and `POST /v1/tenants/:tenantId/members`. Routes resolve identity from the opaque session cookie and re-load memberships server-side; supplied tenant IDs and roles are never authorization evidence.
 
-Completed HTTP security work: role update, membership suspension/removal, invitation creation/acceptance, CSRF checks for session-cookie mutations, PostgreSQL-backed per-minute rate limits, a development mail outbox, and audit entries for invitation/suspension. Invitation tokens are hashed, expire after seven days, and are consumed once. The production mail adapter remains an interface: a configured provider adapter and real HTTP server bootstrap/CORS allowlist deployment configuration are still required. Phase 2 is not complete until those production integrations and broader endpoint coverage are complete.
+Completed HTTP security work: role update, membership suspension/removal, invitation creation/acceptance, CSRF checks for session-cookie mutations, PostgreSQL-backed per-minute rate limits, a development mail outbox, and audit entries for invitation/suspension. Invitation tokens are hashed, expire after seven days, and are consumed once. The API selects authenticated SMTP in production; sender and TLS settings are listed in the root environment example. Phase 2 is not complete until those production integrations and broader endpoint coverage are complete.
 
 ## Phase 3 — tenant management and dashboards
 

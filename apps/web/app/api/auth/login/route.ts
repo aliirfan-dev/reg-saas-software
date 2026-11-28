@@ -9,7 +9,7 @@ export async function POST(r: NextRequest) {
   const response = NextResponse.json(await upstream.json().catch(() => ({ error: 'AUTH_ERROR' })), {
     status: upstream.status
   });
-  const cookie = upstream.headers.get('set-cookie');
-  if (cookie) response.headers.set('set-cookie', cookie);
+  for (const cookie of upstream.headers.getSetCookie())
+    response.headers.append('set-cookie', cookie);
   return response;
 }

@@ -1,0 +1,25 @@
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
+import Playground from './playground';
+export default async function PlaygroundPage() {
+  const cookie = (await cookies()).toString(),
+    api = process.env.API_BASE_URL;
+  const me = await fetch(`${api}/v1/me`, { headers: { cookie }, cache: 'no-store' });
+  if (me.status === 401) redirect('/login');
+  if (!me.ok) return <main className="state">Unable to load your workspace.</main>;
+  const tenantId = ((await me.json()) as { memberships: { tenantId: string }[] }).memberships[0]
+    ?.tenantId;
+  if (!tenantId) return <main className="state">No tenant workspace is assigned.</main>;
+  const bots = await fetch(`${api}/v1/tenants/${tenantId}/chatbots`, {
+    headers: { cookie },
+    cache: 'no-store'
+  });
+  if (!bots.ok) return <main className="state">Unable to load chatbots.</main>;
+  return (
+    <main className="page">
+      <p className="eyebrow">CLIENT WORKSPACE</p>
+      <h1>RAG playground</h1>
+      <Playground tenantId={tenantId} bots={(await bots.json()) as never[]} />
+    </main>
+  );
+}

@@ -1,12 +1,70 @@
+import { isIP } from 'node:net';
+import { serviceSettings, proxyPeers } from '../../../packages/shared/src/release.js';
 import { z } from 'zod';
 
-const Schema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  APP_BASE_URL: z.string().url(),
-  API_BASE_URL: z.string().url(),
-  DATABASE_URL: z.string().min(1)
-});
+const Schema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    APP_BASE_URL: z.string().url(),
+    API_BASE_URL: z.string().url(),
+    DATABASE_URL: z.string().min(1),
+    API_BIND_HOST: z
+      .string()
+      .refine((v) => isIP(v) > 0)
+      .optional(),
+    API_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+    TRUSTED_PROXY_IPS: z.string().optional().transform(proxyPeers),
+    QUEUE_URL: z.string().url().optional(),
+    STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+    LOCAL_STORAGE_PATH: z.string().min(1).optional(),
+    S3_ENDPOINT: z.string().url().optional(),
+    S3_REGION: z.string().min(1).optional(),
+    S3_BUCKET: z.string().min(1).optional(),
+    S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+    S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+    S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).optional()
+  })
+  .superRefine((value, context) => {
+    if (value.STORAGE_DRIVER !== 's3') return;
+    for (const key of [
+      'S3_REGION',
+      'S3_BUCKET',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY'
+    ] as const) {
+      if (!value[key]?.trim())
+        context.addIssue({ code: 'custom', path: [key], message: 'Required for S3 storage' });
+    }
+    if (value.S3_ENDPOINT) {
+      let endpoint: URL;
+      try {
+        endpoint = new URL(value.S3_ENDPOINT);
+      } catch {
+        return;
+      }
+      if (
+        !['http:', 'https:'].includes(endpoint.protocol) ||
+        endpoint.username ||
+        endpoint.password ||
+        endpoint.search ||
+        endpoint.hash ||
+        (value.NODE_ENV === 'production' && endpoint.protocol !== 'https:')
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['S3_ENDPOINT'],
+          message: 'Use a plain HTTP(S) endpoint; production requires HTTPS'
+        });
+    }
+  });
 export type ApiConfig = z.infer<typeof Schema>;
 export function loadConfig(env = process.env): ApiConfig {
-  return Schema.parse(env);
+  const result = Schema.safeParse(env);
+  if (!result.success)
+    throw new Error(
+      'Invalid configuration: ' +
+        result.error.issues.map((issue) => issue.path.join('.')).join(', ')
+    );
+  if (result.data.NODE_ENV === 'production') serviceSettings(env);
+  return result.data;
 }

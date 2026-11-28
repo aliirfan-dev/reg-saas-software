@@ -1,7 +1,14 @@
-import { randomBytes } from 'node:crypto';
-import type { Database } from '@rag/database';
+import { actionLink, type MailAdapter } from './mail.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Database, ScopedClient } from '@rag/database';
 import { EmailSchema } from '@rag/shared';
-import { createSession, hashToken, type Session, verifyPassword } from '@rag/security';
+import {
+  createSession,
+  hashPassword,
+  hashToken,
+  type Session,
+  verifyPassword
+} from '@rag/security';
 
 export type ApiPrincipal = {
   userId: string;
@@ -24,10 +31,45 @@ export class AuthenticationService {
     const user = result.rows[0];
     if (!user || user.status !== 'active' || !(await verifyPassword(user.password_hash, password)))
       return null;
+    // Serialize issuance with reset/revocation after the expensive password check.
+    return this.database.withTransaction(async (client) => {
+      const eligible = await client.query(
+        "SELECT id FROM users WHERE id=$1 AND password_hash=$2 AND status='active' FOR UPDATE",
+        [user.id, user.password_hash]
+      );
+      return eligible.rows.length ? this.issueSession(client, user.id) : null;
+    });
+  }
+
+  async register(emailInput: string, password: string, workspace: string) {
+    const email = EmailSchema.parse(emailInput);
+    const passwordHash = await hashPassword(password);
+    const tenantId = randomUUID();
+    const userId = randomUUID();
+    return this.database.withTenantScope({ tenantId, userId }, async (client) => {
+      const inserted = await client.query(
+        'INSERT INTO users(id,email,password_hash) VALUES($1,$2,$3) ON CONFLICT(email) DO NOTHING RETURNING id',
+        [userId, email, passwordHash]
+      );
+      if (!inserted.rows.length) return null;
+      await client.query('INSERT INTO tenants(id,name,slug) VALUES($1,$2,$3)', [
+        tenantId,
+        workspace,
+        'workspace-' + tenantId
+      ]);
+      await client.query(
+        "INSERT INTO tenant_memberships(tenant_id,user_id,role) VALUES(app_tenant_id(),$1,'client_owner')",
+        [userId]
+      );
+      return this.issueSession(client, userId);
+    });
+  }
+
+  private issueSession(client: ScopedClient, id: string) {
     return createSession(
       {
         create: (userId, tokenHash, expiresAt) =>
-          this.database
+          client
             .query('INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)', [
               userId,
               tokenHash,
@@ -36,11 +78,11 @@ export class AuthenticationService {
             .then(() => undefined),
         find: async () => null,
         revoke: (tokenHash) =>
-          this.database
+          client
             .query('UPDATE sessions SET revoked_at = now() WHERE token_hash = $1', [tokenHash])
             .then(() => undefined)
       },
-      user.id
+      id
     );
   }
 
@@ -65,7 +107,7 @@ export class AuthenticationService {
     if (!user || user.status !== 'active') return null;
     const memberships = await this.database.withUserScope(user.user_id, (client) =>
       client.query<{ tenant_id: string; role: 'client_owner' | 'client_member' }>(
-        "SELECT tenant_id, role FROM tenant_memberships WHERE user_id = $1 AND status = 'active'",
+        "SELECT m.tenant_id, m.role FROM tenant_memberships m JOIN tenants t ON t.id=m.tenant_id WHERE m.user_id=$1 AND m.status='active' AND t.status NOT IN ('suspended','cancelled','deleting')",
         [user.user_id]
       )
     );
@@ -77,27 +119,47 @@ export class AuthenticationService {
     };
   }
 
-  async requestPasswordReset(emailInput: string): Promise<string | null> {
+  async requestPasswordReset(emailInput: string, mail: MailAdapter, origin: string): Promise<void> {
     const email = EmailSchema.safeParse(emailInput);
-    if (!email.success) return null;
-    const result = await this.database.query<{ id: string }>(
-      'SELECT id FROM users WHERE email = $1 AND status = $2',
-      [email.data, 'active']
-    );
-    const user = result.rows[0];
-    if (!user) return null;
-    const token = randomBytes(32).toString('base64url');
-    await this.database.query(
-      "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '30 minutes')",
-      [user.id, hashToken(token)]
-    );
-    return token;
+    if (!email.success) return;
+    await this.database.withTransaction(async (client) => {
+      const found = await client.query<{ id: string }>(
+        "SELECT id FROM users WHERE email=$1 AND status='active' FOR UPDATE",
+        [email.data]
+      );
+      const user = found.rows[0];
+      if (!user) return;
+      const token = randomBytes(32).toString('base64url');
+      await client.query(
+        'UPDATE password_reset_tokens SET expires_at=now() WHERE user_id=$1 AND used_at IS NULL AND expires_at>now()',
+        [user.id]
+      );
+      await client.query(
+        "INSERT INTO password_reset_tokens(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '30 minutes')",
+        [user.id, hashToken(token)]
+      );
+      await mail.send({
+        to: email.data,
+        subject: 'Reset your password',
+        text: [
+          'Use this single-use link to reset your password within 30 minutes:',
+          actionLink(origin, '/reset-password', token),
+          'If you did not request this change, you can ignore this message.'
+        ].join('\n\n')
+      });
+    });
   }
 
   async resetPassword(token: string, passwordHash: string): Promise<boolean> {
     return this.database.withTransaction(async (client) => {
+      // Match issuance lock order and recheck eligibility at redemption.
+      const active = await client.query(
+        "SELECT u.id FROM users u JOIN password_reset_tokens t ON t.user_id=u.id WHERE t.token_hash=$1 AND t.used_at IS NULL AND t.expires_at>clock_timestamp() AND u.status='active' FOR UPDATE OF u",
+        [hashToken(token)]
+      );
+      if (!active.rows.length) return false;
       const consumed = await client.query<{ user_id: string }>(
-        `UPDATE password_reset_tokens SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING user_id`,
+        `UPDATE password_reset_tokens SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > clock_timestamp() RETURNING user_id`,
         [hashToken(token)]
       );
       const user = consumed.rows[0];
@@ -120,5 +182,9 @@ export function cookieValue(header: string | undefined): string | null {
     ?.split(';')
     .map((part) => part.trim())
     .find((part) => part.startsWith('session='));
-  return token ? decodeURIComponent(token.slice('session='.length)) : null;
+  try {
+    return token ? decodeURIComponent(token.slice('session='.length)) : null;
+  } catch {
+    return null;
+  }
 }

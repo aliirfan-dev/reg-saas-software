@@ -60,10 +60,16 @@ describeDatabase('PostgreSQL RLS tenant isolation', () => {
   });
 
   it('records the applied migration checksum', async () => {
-    const result = await database.query<{ filename: string; checksum: string }>(
-      "SELECT filename, checksum FROM schema_migrations WHERE filename = '001_initial.sql'"
-    );
-    expect(result.rows).toHaveLength(1);
-    expect(result.rows[0]!.checksum).toMatch(/^[a-f0-9]{64}$/);
+    const sql =
+      "SELECT filename, checksum FROM public.schema_migrations WHERE filename = '001_initial.sql'";
+    await expect(database.query(sql)).rejects.toMatchObject({ code: '42501' });
+    const migrator = createDatabase(process.env.MIGRATION_DATABASE_URL!);
+    try {
+      const result = await migrator.query<{ filename: string; checksum: string }>(sql);
+      expect(result.rows).toHaveLength(1);
+      expect(result.rows[0]!.checksum).toMatch(/^[a-f0-9]{64}$/);
+    } finally {
+      await migrator.close();
+    }
   });
 });

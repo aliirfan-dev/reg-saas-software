@@ -25,6 +25,64 @@ button,
   font-weight: 700;
   text-decoration: none;
 }
+input,
+select,
+textarea {
+  width: 100%;
+  color: var(--text);
+  background: #202121;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 12px;
+  font: inherit;
+}
+textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+label {
+  display: grid;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.stack {
+  display: grid;
+  gap: 14px;
+  max-width: 760px;
+}
+.split {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.secondary {
+  background: transparent;
+  color: var(--gold);
+  border: 1px solid var(--gold);
+}
+.danger {
+  background: transparent;
+  color: #f18d7d;
+  border: 1px solid #7f4239;
+}
+.source-form {
+  margin: 20px 0;
+}
+.table > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: center;
+  padding: 14px 17px;
+  border-bottom: 1px solid var(--line);
+}
 .auth {
   min-height: 100vh;
   display: grid;
@@ -153,6 +211,41 @@ header {
   margin-top: 14px;
   max-width: 700px;
 }
+.widget-settings {
+  display: grid;
+  gap: 14px;
+}
+.widget-settings .botform {
+  grid-template-columns: 1fr;
+}
+.embed-snippet {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  color: var(--text);
+  background: #111212;
+  border: 1px solid var(--line);
+  white-space: pre-wrap;
+}
+.success {
+  color: #a8d89b;
+}
+.conversation-detail {
+  max-width: 850px;
+}
+.message {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  background: #202121;
+}
+.message.assistant {
+  border-left: 3px solid var(--gold);
+}
+.message p {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}
 .state {
   padding: 60px;
 }
@@ -201,6 +294,9 @@ header {
     padding: 24px;
   }
   .grid {
+    grid-template-columns: 1fr;
+  }
+  .split {
     grid-template-columns: 1fr;
   }
 }

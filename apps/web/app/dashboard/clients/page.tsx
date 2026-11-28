@@ -1,10 +1,17 @@
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import AdminPagination, { readFilter, type FilterInput } from '../admin-pagination';
 type Tenant = { id: string; name: string; slug: string; status: string };
-export default async function Clients() {
+export default async function Clients({ searchParams }: { searchParams: Promise<FilterInput> }) {
+  const input = await searchParams;
+  const query = new URLSearchParams();
+  for (const key of ['q', 'status', 'page']) {
+    const value = readFilter(input, key);
+    if (value) query.set(key, value);
+  }
   const cookie = (await cookies()).toString();
-  const r = await fetch(`${process.env.API_BASE_URL}/v1/admin/tenants`, {
+  const r = await fetch(`${process.env.API_BASE_URL}/v1/admin/tenants?${query}`, {
     headers: { cookie },
     cache: 'no-store'
   });
@@ -20,8 +27,35 @@ export default async function Clients() {
       </Link>
       <p className="eyebrow">SUPER ADMIN</p>
       <h1>Clients</h1>
+      <form className="actions">
+        <label>
+          Search by name or slug
+          <input name="q" maxLength={160} defaultValue={query.get('q') ?? ''} />
+        </label>
+        <label>
+          Status
+          <select name="status" defaultValue={query.get('status') ?? ''}>
+            <option value="">All statuses</option>
+            {[
+              'trial',
+              'active',
+              'past_due',
+              'grace_period',
+              'suspended',
+              'cancelled',
+              'deleting'
+            ].map((status) => (
+              <option key={status} value={status}>
+                {status.replace('_', ' ')}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button>Search</button>
+        <Link href="/dashboard/clients">Clear filters</Link>
+      </form>
       {tenants.length === 0 ? (
-        <section className="panel">No tenants exist yet.</section>
+        <section className="panel">No tenants on this page match these filters.</section>
       ) : (
         <div className="table">
           {tenants.map((t) => (
@@ -36,6 +70,11 @@ export default async function Clients() {
           ))}
         </div>
       )}
+      <AdminPagination
+        path="/dashboard/clients"
+        query={query}
+        hasNext={r.headers.get('x-has-next') === 'true'}
+      />
     </main>
   );
 }

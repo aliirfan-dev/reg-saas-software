@@ -1,5 +1,6 @@
 export type StoredDocument = { key: string; size: number; contentType: string };
 export interface PrivateObjectStorage {
+  keyFor(tenantId: string, documentId: string): string;
   put(input: {
     tenantId: string;
     documentId: string;
@@ -25,12 +26,20 @@ export interface ChatProvider {
   answer(input: {
     model: string;
     credential: string;
+    maxOutputTokens?: number;
     instructions: string;
     question: string;
     context: { source: string; text: string }[];
   }): Promise<{ text: string; inputTokens: number; outputTokens: number }>;
 }
 export function chunkText(text: string, size = 900, overlap = 120): string[] {
+  if (
+    !Number.isSafeInteger(size) ||
+    !Number.isSafeInteger(overlap) ||
+    overlap < 0 ||
+    size <= overlap
+  )
+    throw new RangeError('Chunk size must be positive and overlap must be smaller than size');
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return [];
   const chunks: string[] = [];

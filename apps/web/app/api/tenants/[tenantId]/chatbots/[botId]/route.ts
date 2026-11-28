@@ -1,16 +1,19 @@
+import { validTenantWrite } from '../../../../../../lib/tenant-csrf';
 import { NextRequest, NextResponse } from 'next/server';
 async function forward(
   r: NextRequest,
   method: string,
   params: Promise<{ tenantId: string; botId: string }>
 ) {
+  if (r.method !== 'GET' && !validTenantWrite(r, r.cookies.get('csrf')?.value))
+    return NextResponse.json({ error: 'CSRF_INVALID' }, { status: 403 });
   const p = await params;
   const init: RequestInit = {
     method,
     headers: {
       'content-type': 'application/json',
       cookie: r.headers.get('cookie') ?? '',
-      'x-csrf-token': r.cookies.get('csrf')?.value ?? ''
+      'x-csrf-token': r.headers.get('x-csrf-token') ?? ''
     }
   };
   if (method !== 'DELETE') init.body = JSON.stringify(await r.json());

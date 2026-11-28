@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CompatibleProvider } from './providers.js';
+import { CompatibleProvider, GeminiProvider, ProviderRegistry } from './providers.js';
+import { publicProviderAddress } from './provider-network.js';
 const original = globalThis.fetch;
 afterEach(() => {
+  vi.unstubAllEnvs();
   globalThis.fetch = original;
 });
 describe('compatible provider', () => {
@@ -22,7 +24,7 @@ describe('compatible provider', () => {
         )
       );
     globalThis.fetch = fetch;
-    const p = new CompatibleProvider('https://provider.test/v1');
+    const p = new CompatibleProvider('https://provider.test/v1', globalThis.fetch);
     expect(await p.embed({ model: 'embed', text: ['text'], credential: 'secret' })).toEqual({
       vectors: [[0.1, 0.2]],
       inputTokens: 2
@@ -41,11 +43,141 @@ describe('compatible provider', () => {
     expect(fetch.mock.calls[0]![1].headers.authorization).toBe('Bearer secret');
   });
   it('rejects missing credentials and provider errors', async () => {
-    const p = new CompatibleProvider();
+    const fetcher = vi.fn().mockResolvedValue(new Response('', { status: 401 }));
+    const p = new CompatibleProvider(undefined, fetcher);
     await expect(p.embed({ model: 'x', text: ['a'], credential: '' })).rejects.toThrow(
       'not configured'
     );
-    globalThis.fetch = vi.fn().mockResolvedValue(new Response('', { status: 401 }));
     await expect(p.embed({ model: 'x', text: ['a'], credential: 'secret' })).rejects.toThrow('401');
+  });
+  it('rejects malformed embedding and chat responses', async () => {
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ embedding: [] }] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [] })));
+    const p = new CompatibleProvider('https://provider.test/v1', globalThis.fetch);
+    await expect(p.embed({ model: 'embed', text: ['a'], credential: 'secret' })).rejects.toThrow(
+      'invalid embedding'
+    );
+    await expect(
+      p.answer({
+        model: 'chat',
+        credential: 'secret',
+        instructions: '',
+        question: 'q',
+        context: []
+      })
+    ).rejects.toThrow('empty chat');
+  });
+  it('uses the official Gemini request formats', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ totalTokens: 2 })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ embedding: { values: [0.1, 0.2] } })))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'grounded answer' }] } }],
+            usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3 }
+          })
+        )
+      );
+    globalThis.fetch = fetch;
+    const p = new GeminiProvider('https://gemini.test/v1beta', fetch);
+    expect(await p.embed({ model: 'text-embedding', text: ['source'], credential: 'key' })).toEqual(
+      {
+        vectors: [[0.1, 0.2]],
+        inputTokens: 2
+      }
+    );
+    expect(
+      await p.answer({
+        model: 'gemini',
+        credential: 'key',
+        instructions: '',
+        question: 'q',
+        context: []
+      })
+    ).toMatchObject({ text: 'grounded answer', inputTokens: 2, outputTokens: 3 });
+    expect(fetch.mock.calls[1]![0]).toBe(
+      'https://gemini.test/v1beta/models/text-embedding:embedContent'
+    );
+    expect(fetch.mock.calls[1]![1].headers['x-goog-api-key']).toBe('key');
+    expect(fetch.mock.calls[2]![0]).toBe(
+      'https://gemini.test/v1beta/models/gemini:generateContent'
+    );
+    expect(fetch.mock.calls[2]![1].headers['x-goog-api-key']).toBe('key');
+  });
+  it.each([
+    ['openai', 'max_completion_tokens'],
+    ['nvidia', 'max_tokens'],
+    ['openai-compatible', 'max_tokens'],
+    ['gemini', 'maxOutputTokens']
+  ])('sends the reserved output cap to %s', async (provider, parameter) => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        provider === 'gemini'
+          ? {
+              candidates: [{ content: { parts: [{ text: 'test' }] } }],
+              usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 1, totalTokenCount: 6 }
+            }
+          : {
+              choices: [{ message: { content: 'test' } }],
+              usage: { prompt_tokens: 2, completion_tokens: 4 }
+            }
+      )
+    );
+    vi.stubEnv('PROVIDER_ALLOWED_BASE_URLS', 'https://fixture.invalid');
+    const runtime = new ProviderRegistry(fetcher).resolve({
+      provider: provider!,
+      configuration: provider === 'openai-compatible' ? { baseUrl: 'https://fixture.invalid' } : {}
+    });
+    const receipt = await runtime.answer({
+      model: 'test',
+      credential: 'fixture',
+      instructions: '',
+      question: 'test',
+      context: [],
+      maxOutputTokens: 4
+    });
+    const body = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+    expect((provider === 'gemini' ? body.generationConfig : body)[parameter!]).toBe(4);
+    expect(receipt).toMatchObject({ inputTokens: 2, outputTokens: 4 });
+  });
+  it('rejects unapproved endpoints, insecure schemes, private addresses and URL credentials', () => {
+    vi.stubEnv('PROVIDER_ALLOWED_BASE_URLS', 'https://gateway.example/v1');
+    const registry = new ProviderRegistry();
+    for (const baseUrl of [
+      'http://gateway.example/v1',
+      'https://other.example/v1',
+      'https://gateway.example/other',
+      'https://127.0.0.1/v1',
+      'https://name:pass@gateway.example/v1'
+    ])
+      expect(() =>
+        registry.resolve({ provider: 'openai-compatible', configuration: { baseUrl } })
+      ).toThrow();
+    expect(() =>
+      registry.resolve({
+        provider: 'gemini',
+        configuration: { baseUrl: 'https://gateway.example/v1' }
+      })
+    ).toThrow();
+    for (const addr of [
+      '127.0.0.1',
+      '10.0.0.2',
+      '169.254.169.254',
+      '192.168.0.1',
+      '::1',
+      '::ffff:127.0.0.1'
+    ])
+      expect(publicProviderAddress(addr)).toBe(false);
+    expect(publicProviderAddress('8.8.8.8')).toBe(true);
+  });
+  it('requires an explicit base URL for generic compatible providers', () => {
+    expect(() => new ProviderRegistry().resolve({ provider: 'openai-compatible' })).toThrow(
+      'base URL is required'
+    );
+    expect(() => new ProviderRegistry().resolve({ provider: 'unknown' })).toThrow('unsupported');
   });
 });

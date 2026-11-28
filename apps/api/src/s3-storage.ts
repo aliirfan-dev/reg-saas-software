@@ -25,7 +25,7 @@ export class S3PrivateStorage implements PrivateObjectStorage {
     };
     this.client = new S3Client(clientConfig);
   }
-  private key(tenantId: string, documentId: string) {
+  keyFor(tenantId: string, documentId: string) {
     return `tenants/${tenantId}/documents/${documentId}`;
   }
   async put(input: {
@@ -34,14 +34,13 @@ export class S3PrivateStorage implements PrivateObjectStorage {
     contentType: string;
     bytes: Uint8Array;
   }): Promise<StoredDocument> {
-    const key = this.key(input.tenantId, input.documentId);
+    const key = this.keyFor(input.tenantId, input.documentId);
     await this.client.send(
       new PutObjectCommand({
         Bucket: this.bucket,
         Key: key,
         Body: input.bytes,
-        ContentType: input.contentType,
-        ACL: 'private'
+        ContentType: input.contentType
       })
     );
     return { key, size: input.bytes.byteLength, contentType: input.contentType };

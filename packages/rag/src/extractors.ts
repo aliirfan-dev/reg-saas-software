@@ -16,9 +16,12 @@ export class PdfExtractor implements DocumentExtractor {
   }
   async extract(bytes: Uint8Array): Promise<ExtractedText[]> {
     const parser = new PDFParse({ data: Buffer.from(bytes) });
-    const out = await parser.getText();
-    await parser.destroy();
-    return [{ text: out.text }];
+    try {
+      const out = await parser.getText();
+      return [{ text: out.text }];
+    } finally {
+      await parser.destroy();
+    }
   }
 }
 export function extractorFor(type: string, extractors: DocumentExtractor[]) {

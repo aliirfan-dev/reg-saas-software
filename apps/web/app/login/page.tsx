@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 export default function Login() {
@@ -41,6 +42,7 @@ export default function Login() {
         </label>
         {error && <p className="error">{error}</p>}
         <button>Sign in</button>
+        <Link href="/register">Create a workspace</Link>
       </form>
     </main>
   );

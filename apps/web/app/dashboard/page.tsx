@@ -6,6 +6,8 @@ const clientNav = [
   'Chatbots',
   'Knowledge Base',
   'Conversations',
+  'Leads',
+  'Handoffs',
   'Customization',
   'Integrations',
   'Usage',
@@ -13,18 +15,25 @@ const clientNav = [
   'Team',
   'Settings'
 ];
-const adminNav = [
-  'Overview',
-  'Clients',
-  'Chatbots',
-  'Deployments',
-  'Providers',
-  'Usage',
-  'Billing',
-  'Support',
-  'Logs',
-  'Settings'
-];
+const adminRoutes: Record<string, string> = {
+  Overview: '/dashboard',
+  Clients: '/dashboard/clients',
+  Billing: '/dashboard/admin/billing',
+  'Audit log': '/dashboard/audit'
+};
+const clientRoutes: Record<string, string> = {
+  Overview: '/dashboard',
+  Chatbots: '/dashboard/chatbots',
+  Conversations: '/dashboard/conversations',
+  'Knowledge Base': '/dashboard/knowledge-base',
+  Integrations: '/dashboard/providers',
+  Billing: '/dashboard/billing',
+  Team: '/dashboard/team',
+  Leads: '/dashboard/leads',
+  Handoffs: '/dashboard/handoffs',
+  Settings: '/dashboard/providers',
+  Usage: '/dashboard/playground'
+};
 export default async function Dashboard() {
   const cookie = (await cookies()).toString();
   const api = process.env.API_BASE_URL;
@@ -37,12 +46,20 @@ export default async function Dashboard() {
     memberships: { tenantId: string; role: string }[];
   };
   const admin = user.isSuperAdmin;
-  const nav = admin ? adminNav : clientNav;
+  const nav = admin ? Object.keys(adminRoutes) : clientNav;
   const data = admin
     ? await fetch(`${api}/v1/admin/overview`, { headers: { cookie }, cache: 'no-store' }).then(
         (r) => (r.ok ? r.json() : null)
       )
     : null;
+  const tenantId = user.memberships[0]?.tenantId;
+  const workspace =
+    !admin && tenantId
+      ? await fetch(`${api}/v1/tenants/${tenantId}/workspace`, {
+          headers: { cookie },
+          cache: 'no-store'
+        }).then((r) => (r.ok ? r.json() : null))
+      : null;
   return (
     <main className="shell">
       <aside>
@@ -52,7 +69,7 @@ export default async function Dashboard() {
         <p className="workspace">{admin ? 'CONTROL ROOM' : 'YOUR WORKSPACE'}</p>
         {nav.map((n, i) => (
           <Link
-            href={n === 'Clients' ? '/dashboard/clients' : n === 'Overview' ? '/dashboard' : '#'}
+            href={(admin ? adminRoutes[n] : clientRoutes[n]) ?? '/dashboard'}
             className={i === 0 ? 'active' : ''}
             key={n}
           >
@@ -78,18 +95,20 @@ export default async function Dashboard() {
         <div className="grid">
           <article>
             <p>{admin ? 'Clients' : 'Chatbots'}</p>
-            <strong>{admin ? (data?.tenantCount ?? '—') : '0'}</strong>
-            <span>{admin ? 'Database-backed tenants' : 'No chatbots configured yet'}</span>
+            <strong>{admin ? (data?.tenantCount ?? '—') : (workspace?.chatbotCount ?? '—')}</strong>
+            <span>{admin ? 'Database-backed tenants' : 'Configured chatbots'}</span>
           </article>
           <article>
             <p>{admin ? 'Users' : 'Knowledge sources'}</p>
-            <strong>{admin ? (data?.userCount ?? '—') : '0'}</strong>
-            <span>{admin ? 'Database-backed users' : 'No indexed documents'}</span>
+            <strong>
+              {admin ? (data?.userCount ?? '—') : (workspace?.indexedDocumentCount ?? '—')}
+            </strong>
+            <span>{admin ? 'Database-backed users' : 'Indexed documents'}</span>
           </article>
           <article>
             <p>Conversations</p>
-            <strong>0</strong>
-            <span>No recorded conversations</span>
+            <strong>{admin ? '—' : (workspace?.conversationCount ?? '—')}</strong>
+            <span>{admin ? 'Platform total is not available yet' : 'Recorded conversations'}</span>
           </article>
         </div>
         {!admin && (

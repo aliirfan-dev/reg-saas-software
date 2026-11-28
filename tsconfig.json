@@ -17,5 +17,11 @@
       "@rag/rag": ["packages/rag/src/index.ts"]
     }
   },
-  "include": ["apps/api/**/*.ts", "packages/**/*.ts", "vitest.config.ts", "eslint.config.mjs"]
+  "include": [
+    "scripts/release-check.ts",
+    "apps/api/**/*.ts",
+    "packages/**/*.ts",
+    "vitest.config.ts",
+    "eslint.config.mjs"
+  ]
 }

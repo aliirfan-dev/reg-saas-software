@@ -1,5 +1,11 @@
 {
   "singleQuote": true,
   "trailingComma": "none",
-  "printWidth": 100
+  "printWidth": 100,
+  "overrides": [
+    {
+      "files": "apps/web/next-env.d.ts",
+      "options": { "singleQuote": false }
+    }
+  ]
 }

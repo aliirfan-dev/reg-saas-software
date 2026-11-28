@@ -1,0 +1,420 @@
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { Queue } from 'bullmq';
+import { Redis } from 'ioredis';
+import { startDocumentWorker } from './document-queue.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createDatabase, documentLockKey, type Database } from '@rag/database';
+import { encryptCredential } from '@rag/security';
+import type { PrivateObjectStorage, ProviderResolver, ProviderRuntime } from '@rag/rag';
+import { DocumentWorker } from './document-worker.js';
+import { RagService } from './rag-service.js';
+
+const databaseUrl = process.env.DATABASE_URL;
+const live = databaseUrl ? describe : describe.skip;
+const tenantA = '51515151-5151-4515-8515-515151515151';
+const tenantB = '52525252-5252-4525-8525-525252525252';
+const user = '53535353-5353-4535-8535-535353535353';
+const botA = '54545454-5454-4545-8545-545454545454';
+const botB = '55555555-5555-4555-8555-555555555555';
+
+class MemoryStorage implements PrivateObjectStorage {
+  readonly objects = new Map<string, Uint8Array>();
+  keyFor(tenantId: string, documentId: string) {
+    return tenantId + '/' + documentId;
+  }
+  async put(input: {
+    tenantId: string;
+    documentId: string;
+    contentType: string;
+    bytes: Uint8Array;
+  }) {
+    const key = this.keyFor(input.tenantId, input.documentId);
+    this.objects.set(key, input.bytes);
+    return { key, size: input.bytes.byteLength, contentType: input.contentType };
+  }
+  async get(key: string) {
+    const value = this.objects.get(key);
+    if (!value) throw new Error('Private object not found');
+    return value;
+  }
+  async remove(key: string) {
+    this.objects.delete(key);
+  }
+}
+
+class FixedProvider implements ProviderRuntime {
+  constructor(private readonly fail = false) {}
+  async embed(input: { text: string[] }) {
+    if (this.fail) throw new Error('Provider unavailable');
+    return { vectors: input.text.map(() => [0.1, 0.2, 0.3]), inputTokens: input.text.length };
+  }
+  async answer() {
+    if (this.fail) throw new Error('Provider unavailable');
+    return { text: 'Grounded answer', inputTokens: 3, outputTokens: 2 };
+  }
+}
+
+class FixedResolver implements ProviderResolver {
+  constructor(private readonly provider: ProviderRuntime) {}
+  resolve() {
+    return this.provider;
+  }
+}
+
+live('document worker and RAG integration', () => {
+  let db: Database;
+  let storage: MemoryStorage;
+  let worker: DocumentWorker;
+
+  beforeAll(async () => {
+    process.env.CREDENTIAL_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString('base64');
+    db = createDatabase(databaseUrl!);
+    storage = new MemoryStorage();
+    worker = new DocumentWorker(db, storage, new FixedResolver(new FixedProvider()));
+    await db.query(
+      "INSERT INTO tenants (id,name,slug) VALUES ($1,'Worker A','worker-a'),($2,'Worker B','worker-b') ON CONFLICT DO NOTHING",
+      [tenantA, tenantB]
+    );
+    await db.query(
+      "INSERT INTO users (id,email,password_hash) VALUES ($1,'worker@example.invalid','hash') ON CONFLICT DO NOTHING",
+      [user]
+    );
+    await db.withTenantScope({ tenantId: tenantA, userId: user }, async (c) => {
+      await c.query(
+        "INSERT INTO chatbots (id,tenant_id,name,is_active) VALUES ($1,app_tenant_id(),'A Bot',true) ON CONFLICT DO NOTHING",
+        [botA]
+      );
+      await c.query(
+        "INSERT INTO provider_credentials (tenant_id,kind,provider,model,encrypted_secret,encryption_key_id,configuration) VALUES (app_tenant_id(),'embedding','openai','embed-model',$1,'test','{}'),(app_tenant_id(),'chat','openai','chat-model',$1,'test','{}') ON CONFLICT DO NOTHING",
+        [encryptCredential('test-secret')]
+      );
+    });
+    await db.withTenantScope({ tenantId: tenantB, userId: user }, (c) =>
+      c.query(
+        "INSERT INTO chatbots (id,tenant_id,name,is_active) VALUES ($1,app_tenant_id(),'B Bot',true) ON CONFLICT DO NOTHING",
+        [botB]
+      )
+    );
+  });
+
+  afterAll(async () => db.close());
+
+  async function createDocument(tenantId: string, chatbotId: string, text: string) {
+    return db.withTenantScope({ tenantId, userId: user }, async (c) => {
+      const source = await c.query<{ id: string }>(
+        'INSERT INTO knowledge_sources (tenant_id,chatbot_id,name) VALUES (app_tenant_id(),$1,$2) RETURNING id',
+        [chatbotId, 'guide.txt']
+      );
+      const document = await c.query<{ id: string }>(
+        "INSERT INTO documents (tenant_id,knowledge_source_id,storage_key,filename,mime_type,byte_size,status) VALUES (app_tenant_id(),$1,'pending','guide.txt','text/plain',$2,'queued') RETURNING id",
+        [source.rows[0]!.id, text.length]
+      );
+      const id = document.rows[0]!.id;
+      const stored = await storage.put({
+        tenantId,
+        documentId: id,
+        contentType: 'text/plain',
+        bytes: new TextEncoder().encode(text)
+      });
+      await c.query('UPDATE documents SET storage_key=$1 WHERE id=$2', [stored.key, id]);
+      return id;
+    });
+  }
+
+  async function snapshot(id: string, tenantId = tenantA) {
+    return db.withTenantScope(
+      { tenantId, userId: user },
+      async (c) =>
+        (
+          await c.query(
+            "SELECT status,progress,(SELECT count(*)::int FROM document_chunks WHERE document_id=d.id) AS chunks,(SELECT count(*)::int FROM embeddings e JOIN document_chunks c ON c.id=e.chunk_id WHERE c.document_id=d.id AND (e.embedding <=> '[0.1,0.2,0.3]'::vector)<0.001) AS usable,(SELECT count(*)::int FROM usage_records WHERE document_id=d.id AND kind='embedding') AS receipts FROM documents d WHERE id=$1",
+            [id]
+          )
+        ).rows[0]
+    );
+  }
+  it('redelivers a job after the owning process dies and finishes indexing on a restarted worker', async () => {
+    const url = process.env.QUEUE_URL;
+    if (!url) throw new Error('Crash recovery test requires Redis');
+    const prefix = 'worker-recovery-' + crypto.randomUUID();
+    const id = await createDocument(tenantA, botA, 'Verified crash recovery handbook.');
+    const other = await createDocument(tenantB, botB, 'Independent workspace.');
+    const connection = new Redis(url, { maxRetriesPerRequest: null });
+    const queue = new Queue('document-processing', { connection, prefix });
+    const child = fork(
+      fileURLToPath(new URL('./fixtures/interrupted-document-worker.ts', import.meta.url)),
+      [prefix],
+      { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }
+    );
+    const exit = once(child, 'exit');
+    let restarted: ReturnType<typeof startDocumentWorker> | undefined;
+    try {
+      const claimed = once(child, 'message', { signal: AbortSignal.timeout(20000) });
+      await queue.add(
+        'process-document',
+        { tenantId: tenantA, userId: user, documentId: id },
+        { jobId: id, attempts: 3, removeOnComplete: true }
+      );
+      expect((await Promise.race([claimed, exit]))[0]).toBe('extracting');
+      expect(await snapshot(id)).toMatchObject({ status: 'extracting', chunks: 0, usable: 0 });
+      child.kill('SIGKILL');
+      await exit;
+      restarted = startDocumentWorker(
+        url,
+        new DocumentWorker(db, storage, new FixedResolver(new FixedProvider())),
+        { prefix, stalledInterval: 500 }
+      );
+      const [completed, result] = await once(restarted, 'completed', {
+        signal: AbortSignal.timeout(20000)
+      });
+      expect(completed.id).toBe(id);
+      expect(completed.stalledCounter).toBe(1);
+      expect(result).toMatchObject({ status: 'indexed', chunks: 1 });
+      expect(await worker.process(tenantA, user, id)).toMatchObject({ status: 'already_indexed' });
+      expect(await snapshot(id)).toMatchObject({
+        status: 'indexed',
+        progress: 100,
+        chunks: 1,
+        usable: 1,
+        receipts: 1
+      });
+      expect(await snapshot(other, tenantB)).toMatchObject({
+        status: 'queued',
+        chunks: 0,
+        usable: 0,
+        receipts: 0
+      });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exit;
+      await restarted?.close();
+      await queue.close();
+      await connection.quit();
+    }
+  }, 50000);
+
+  it.each(['chunking', 'embedding'])(
+    'recovers an abandoned %s state with one usable index',
+    async (state) => {
+      const id = await createDocument(tenantA, botA, 'Recovery stages handbook.');
+      await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+        c.query('UPDATE documents SET status=$1 WHERE id=$2', [state, id])
+      );
+      await worker.process(tenantA, user, id);
+      expect(await snapshot(id)).toMatchObject({
+        status: 'indexed',
+        usable: 1,
+        chunks: 1,
+        receipts: 1
+      });
+    }
+  );
+
+  it('waits for the healthy owner and skips duplicate work after its commit', async () => {
+    const id = await createDocument(tenantA, botA, 'Concurrent delivery handbook.');
+    let resume!: () => void, started!: () => void;
+    const release = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const provider = new FixedProvider();
+    const embed = vi.spyOn(provider, 'embed').mockImplementation(async ({ text }) => {
+      started();
+      await release;
+      return { vectors: text.map(() => [0.1, 0.2, 0.3]), inputTokens: 1 };
+    });
+    const owner = new DocumentWorker(db, storage, new FixedResolver(provider));
+    const first = owner.process(tenantA, user, id);
+    await entered;
+    const second = worker.process(tenantA, user, id);
+    try {
+      await vi.waitFor(
+        async () => {
+          const locks = await db.query(
+            "SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype='advisory' AND NOT granted AND objsubid=1 AND (classid::bigint<<32 | objid::bigint)=" +
+              documentLockKey,
+            [tenantA, id]
+          );
+          expect(locks.rows[0]?.waiting).toBe(1);
+        },
+        { timeout: 5000 }
+      );
+      expect(await snapshot(id)).toMatchObject({ status: 'embedding', usable: 0 });
+    } finally {
+      resume();
+      await Promise.all([first, second]);
+    }
+    expect(await second).toMatchObject({ status: 'already_indexed' });
+    expect(embed).toHaveBeenCalledTimes(1);
+    expect(await snapshot(id)).toMatchObject({
+      status: 'indexed',
+      usable: 1,
+      chunks: 1,
+      receipts: 1
+    });
+  });
+
+  it('persists terminal stall exhaustion as a retryable document failure', async () => {
+    const id = await createDocument(tenantA, botA, 'Crash limit handbook.');
+    await expect(worker.process(tenantA, user, id, false, true)).rejects.toThrow(
+      'stalled job limit'
+    );
+    expect(await snapshot(id)).toMatchObject({ status: 'failed', chunks: 0, receipts: 0 });
+    await worker.process(tenantA, user, id);
+    expect(await snapshot(id)).toMatchObject({ status: 'indexed', usable: 1 });
+  });
+  it('indexes text, is idempotent, re-indexes safely, and returns cited RAG sources', async () => {
+    const isolatedBot = crypto.randomUUID();
+    await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+      c.query(
+        "INSERT INTO chatbots (id,tenant_id,name,is_active) VALUES ($1,app_tenant_id(),'Isolated Bot',true)",
+        [isolatedBot]
+      )
+    );
+    const documentId = await createDocument(
+      tenantA,
+      isolatedBot,
+      'Tenant A handbook explains the gold plan.'
+    );
+    expect(await worker.process(tenantA, user, documentId)).toMatchObject({
+      status: 'indexed',
+      chunks: 1
+    });
+    expect(await worker.process(tenantA, user, documentId)).toMatchObject({
+      status: 'already_indexed'
+    });
+    expect(await worker.process(tenantA, user, documentId, true)).toMatchObject({
+      status: 'indexed',
+      chunks: 1
+    });
+    const counts = await db.withTenantScope({ tenantId: tenantA, userId: user }, async (c) => ({
+      chunks: await c.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM document_chunks WHERE document_id=$1',
+        [documentId]
+      ),
+      vectors: await c.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM embeddings e JOIN document_chunks c ON c.id=e.chunk_id WHERE c.document_id=$1',
+        [documentId]
+      )
+    }));
+    expect(counts.chunks.rows[0]?.count).toBe('1');
+    expect(counts.vectors.rows[0]?.count).toBe('1');
+    const response = await new RagService(db, new FixedResolver(new FixedProvider())).answer({
+      tenantId: tenantA,
+      userId: user,
+      chatbotId: isolatedBot,
+      question: 'What does the handbook explain?'
+    });
+    expect(response).toMatchObject({ status: 'answered', answer: 'Grounded answer' });
+    if (response.status === 'answered')
+      expect(response.sources).toContainEqual(
+        expect.objectContaining({ documentId, filename: 'guide.txt' })
+      );
+  });
+
+  it('returns no context or citations when every indexed chunk has negative cosine similarity', async () => {
+    const chatbotId = crypto.randomUUID();
+    await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+      c.query(
+        "INSERT INTO chatbots(id,tenant_id,name,is_active) VALUES ($1,app_tenant_id(),'Acceptance relevance',true)",
+        [chatbotId]
+      )
+    );
+    const documentId = await createDocument(
+      tenantA,
+      chatbotId,
+      'The acceptance handbook concerns gardening.'
+    );
+    await worker.process(tenantA, user, documentId);
+    const provider: ProviderRuntime = {
+      embed: async () => ({ vectors: [[-0.1, -0.2, -0.3]], inputTokens: 1 }),
+      answer: async () => {
+        throw new Error('Irrelevant chunks were sent to chat');
+      }
+    };
+    const result = await new RagService(db, new FixedResolver(provider)).answer({
+      tenantId: tenantA,
+      userId: user,
+      chatbotId,
+      question: 'Unrelated acceptance question'
+    });
+    expect(result).toEqual({ status: 'no_context', answer: null, sources: [] });
+  });
+
+  it('does not process or retrieve another tenant document', async () => {
+    const documentId = await createDocument(tenantB, botB, 'Tenant B confidential handbook.');
+    await expect(worker.process(tenantA, user, documentId)).rejects.toThrow('Document not found');
+    const document = await db.withTenantScope({ tenantId: tenantB, userId: user }, (c) =>
+      c.query<{ status: string }>('SELECT status FROM documents WHERE id=$1', [documentId])
+    );
+    expect(document.rows[0]?.status).toBe('queued');
+    await expect(
+      new RagService(db, new FixedResolver(new FixedProvider())).answer({
+        tenantId: tenantA,
+        userId: user,
+        chatbotId: botB,
+        question: 'Read tenant B'
+      })
+    ).rejects.toMatchObject({ code: 'CHATBOT_UNAVAILABLE' });
+  });
+
+  it('resumes replacement cleanup after index commit without paying for another embedding', async () => {
+    const prior = await createDocument(tenantA, botA, 'Prior version.');
+    const replacement = await createDocument(tenantA, botA, 'Updated version.');
+    await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+      c.query('UPDATE documents SET replaces_document_id=$1 WHERE id=$2', [prior, replacement])
+    );
+    const remove = vi
+      .spyOn(storage, 'remove')
+      .mockRejectedValueOnce(new Error('Cleanup interrupted'));
+    try {
+      await expect(worker.process(tenantA, user, replacement)).rejects.toThrow(
+        'Cleanup interrupted'
+      );
+      expect(await snapshot(prior)).toMatchObject({ status: 'deleting' });
+      expect(await snapshot(replacement)).toMatchObject({
+        status: 'indexed',
+        usable: 1,
+        receipts: 1
+      });
+      expect(await worker.process(tenantA, user, replacement)).toMatchObject({
+        status: 'already_indexed'
+      });
+      expect(await snapshot(prior)).toBeUndefined();
+      expect(await snapshot(replacement)).toMatchObject({
+        status: 'indexed',
+        usable: 1,
+        receipts: 1
+      });
+    } finally {
+      remove.mockRestore();
+    }
+  });
+  it('persists failures for recoverable retries', async () => {
+    const documentId = await createDocument(tenantA, botA, 'This provider will fail.');
+    const failingWorker = new DocumentWorker(
+      db,
+      storage,
+      new FixedResolver(new FixedProvider(true))
+    );
+    await expect(failingWorker.process(tenantA, user, documentId)).rejects.toThrow(
+      'Provider unavailable'
+    );
+    const failed = await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+      c.query<{ status: string; retry_count: number; error_code: string }>(
+        'SELECT status,retry_count,error_code FROM documents WHERE id=$1',
+        [documentId]
+      )
+    );
+    expect(failed.rows[0]).toMatchObject({
+      status: 'failed',
+      retry_count: 1,
+      error_code: 'PROCESSING_FAILED'
+    });
+    expect(await worker.process(tenantA, user, documentId)).toMatchObject({ status: 'indexed' });
+  });
+});

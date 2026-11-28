@@ -1,0 +1,7 @@
+scripts/recovery.sh text eol=lf
+scripts/release-entrypoint.sh text eol=lf
+packages/database/migrations/*.sql -text
+
+# Applied migrations 011 and 012 are checksummed with CRLF. Keep their exact bytes.
+packages/database/migrations/011_token_reservations.sql whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+packages/database/migrations/012_security_boundaries.sql whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

@@ -10,7 +10,10 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:migrate": "tsx packages/database/src/migrate.ts"
+    "db:migrate": "tsx packages/database/src/migrate.ts",
+    "release:check": "tsx scripts/release-check.ts",
+    "api": "tsx apps/api/src/server.ts",
+    "worker": "tsx apps/api/src/worker.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
