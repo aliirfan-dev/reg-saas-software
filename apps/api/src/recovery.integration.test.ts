@@ -273,6 +273,67 @@ describe('encrypted recovery set in an isolated PostgreSQL cluster', () => {
     await expect(recover('restore', archive, '/drill/another')).rejects.toThrow();
     await inside('test', '!', '-e', '/drill/another');
   }, 90000);
+  it('restores the pinned S3 version and refuses to overwrite an object created after preflight', async () => {
+    const db = 'drill_s3';
+    await inside('createdb', '-U', 'postgres', '-T', source, db);
+    const c = new Client({ connectionString: url(db) });
+    await c.connect();
+    try {
+      await c.query('UPDATE documents SET storage_key=$1 WHERE id=$2', [
+        'tenants/' + tenant + '/documents/' + doc,
+        doc
+      ]);
+    } finally {
+      await c.end();
+    }
+    await inside('mkdir', '-p', '/drill/mock-s3/bin');
+    await docker(
+      'cp',
+      resolve('apps/api/src/fixtures/recovery-s3-cli.sh'),
+      container + ':/drill/mock-s3/bin/aws'
+    );
+    await inside('chmod', '700', '/drill/mock-s3/bin/aws');
+    await inside('cp', '/drill/source/' + tenant + '/' + doc, '/drill/mock-s3/source');
+    const run = (action: 'backup' | 'restore', destination: string) =>
+      docker(
+        'exec',
+        '-e',
+        'PATH=/drill/mock-s3/bin:/usr/local/bin:/usr/bin:/bin',
+        '-e',
+        'STORAGE_DRIVER=s3',
+        '-e',
+        'S3_REGION=us-east-1',
+        '-e',
+        'S3_BUCKET=' + (action === 'backup' ? 'fixture-source' : 'rag-restore-fixture'),
+        '-e',
+        'PGUSER=postgres',
+        '-e',
+        'PGDATABASE=' + db,
+        '-e',
+        'RESTORE_DATABASE=' + destination,
+        '-e',
+        'RECOVERY_QUIESCED=yes',
+        '-e',
+        'RECOVERY_ISOLATED=yes',
+        '-e',
+        'GNUPGHOME=/drill/keys',
+        '-e',
+        'BACKUP_SIGNER=' + fingerprint,
+        '-e',
+        'BACKUP_RECIPIENT=' + fingerprint,
+        container,
+        'bash',
+        '/drill/recovery.sh',
+        action,
+        '/drill/s3.gpg'
+      );
+    await run('backup', 'rag_restore_s3');
+    await run('restore', 'rag_restore_s3');
+    await inside('cmp', '/drill/mock-s3/source', '/drill/mock-s3/restored');
+    await inside('sh', '-c', 'echo concurrent-writer > /drill/mock-s3/restored');
+    await expect(run('restore', 'rag_restore_s3_race')).rejects.toThrow();
+    expect(await inside('cat', '/drill/mock-s3/restored')).toBe('concurrent-writer');
+  }, 90000);
   it('refuses damaged ciphertext before creating a restore destination', async () => {
     await inside('bash', '-c', 'head -c 200 /drill/good.gpg > /drill/corrupt.gpg');
     await expect(

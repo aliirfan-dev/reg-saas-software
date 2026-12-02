@@ -103,8 +103,11 @@ export function serviceSettings(env: Env) {
   if (bytes.length !== 32 || bytes.toString('base64') !== key || new Set(bytes).size === 1)
     invalid('CREDENTIAL_ENCRYPTION_KEY');
   if (env.STORAGE_DRIVER !== 's3') invalid('STORAGE_DRIVER');
-  for (const name of ['S3_BUCKET', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'])
-    required(env, name);
+  for (const name of ['S3_BUCKET', 'S3_REGION']) required(env, name);
+  if ((env.S3_CREDENTIAL_MODE ?? 'static') === 'static') {
+    required(env, 'S3_ACCESS_KEY_ID');
+    required(env, 'S3_SECRET_ACCESS_KEY');
+  }
   if (
     !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(env.S3_BUCKET!) ||
     env.S3_BUCKET!.includes('..') ||

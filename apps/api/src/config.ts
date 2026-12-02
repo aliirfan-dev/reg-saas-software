@@ -17,6 +17,8 @@ const Schema = z
     QUEUE_URL: z.string().url().optional(),
     STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
     LOCAL_STORAGE_PATH: z.string().min(1).optional(),
+    S3_CREDENTIAL_MODE: z.enum(['static', 'default-chain', 'ecs-task-role']).default('static'),
+    AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: z.string().optional(),
     S3_ENDPOINT: z.string().url().optional(),
     S3_REGION: z.string().min(1).optional(),
     S3_BUCKET: z.string().min(1).optional(),
@@ -26,14 +28,26 @@ const Schema = z
   })
   .superRefine((value, context) => {
     if (value.STORAGE_DRIVER !== 's3') return;
-    for (const key of [
-      'S3_REGION',
-      'S3_BUCKET',
-      'S3_ACCESS_KEY_ID',
-      'S3_SECRET_ACCESS_KEY'
-    ] as const) {
+    const required =
+      value.S3_CREDENTIAL_MODE === 'static'
+        ? (['S3_REGION', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] as const)
+        : (['S3_REGION', 'S3_BUCKET'] as const);
+    for (const key of required) {
       if (!value[key]?.trim())
         context.addIssue({ code: 'custom', path: [key], message: 'Required for S3 storage' });
+    }
+    if (
+      value.S3_CREDENTIAL_MODE === 'ecs-task-role' &&
+      value.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI !== undefined &&
+      !/^\/v2\/credentials\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(
+        value.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI
+      )
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'],
+        message: 'Expected ECS task credential path'
+      });
     }
     if (value.S3_ENDPOINT) {
       let endpoint: URL;
@@ -65,6 +79,40 @@ export function loadConfig(env = process.env): ApiConfig {
       'Invalid configuration: ' +
         result.error.issues.map((issue) => issue.path.join('.')).join(', ')
     );
+  if (result.data.STORAGE_DRIVER === 's3' && result.data.S3_CREDENTIAL_MODE !== 'static') {
+    for (const name of Object.keys(env)) {
+      if (
+        env[name] !== undefined &&
+        ([
+          'S3_ENDPOINT',
+          'S3_ACCESS_KEY_ID',
+          'S3_SECRET_ACCESS_KEY',
+          'S3_SESSION_TOKEN',
+          'AWS_ACCESS_KEY_ID',
+          'AWS_SECRET_ACCESS_KEY',
+          'AWS_SESSION_TOKEN',
+          'AWS_SECURITY_TOKEN',
+          'AWS_PROFILE',
+          'AWS_DEFAULT_PROFILE',
+          'AWS_SHARED_CREDENTIALS_FILE',
+          'AWS_CONFIG_FILE'
+        ].includes(name) ||
+          (result.data.S3_CREDENTIAL_MODE === 'ecs-task-role' &&
+            [
+              'AWS_CONTAINER_CREDENTIALS_FULL_URI',
+              'AWS_CONTAINER_AUTHORIZATION_TOKEN',
+              'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
+              'AWS_WEB_IDENTITY_TOKEN_FILE',
+              'AWS_ROLE_ARN',
+              'AWS_ROLE_SESSION_NAME',
+              'AWS_EC2_METADATA_SERVICE_ENDPOINT',
+              'AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE'
+            ].includes(name)) ||
+          /^AWS_ENDPOINT_URL(?:_|$)/.test(name))
+      )
+        throw new Error('Invalid configuration: ' + name);
+    }
+  }
   if (result.data.NODE_ENV === 'production') serviceSettings(env);
   return result.data;
 }

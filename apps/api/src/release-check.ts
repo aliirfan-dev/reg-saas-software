@@ -31,7 +31,24 @@ export function checkRelease(web: Env, api: Env, worker: Env, migration: Env) {
     'QUEUE_URL'
   ])
     if (migration[key]) invalid('migration must not receive ' + key);
+  for (const env of [web, migration]) {
+    for (const name of [
+      'S3_ACCESS_KEY_ID',
+      'S3_SESSION_TOKEN',
+      'AWS_ACCESS_KEY_ID',
+      'AWS_SECRET_ACCESS_KEY',
+      'AWS_SESSION_TOKEN',
+      'AWS_SECURITY_TOKEN'
+    ]) {
+      if (env[name] !== undefined) invalid('storage credentials outside runtime: ' + name);
+    }
+  }
   for (const e of [api, worker]) {
+    if (
+      e.S3_CREDENTIAL_MODE === 'ecs-task-role' &&
+      Object.hasOwn(e, 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI')
+    )
+      invalid('stored manifest must omit AWS_CONTAINER_CREDENTIALS_RELATIVE_URI');
     loadConfig(e);
     loadOperations(e);
   }
@@ -48,6 +65,9 @@ export function checkRelease(web: Env, api: Env, worker: Env, migration: Env) {
     if (api[field] !== worker[field] || web[field] !== api[field])
       invalid('release mismatch ' + field);
   if (migration.RELEASE_ID !== web.RELEASE_ID) invalid('migration release mismatch');
+  const mode = api.S3_CREDENTIAL_MODE ?? 'static';
+  if (mode !== (worker.S3_CREDENTIAL_MODE ?? 'static'))
+    invalid('worker mismatch S3_CREDENTIAL_MODE');
   for (const field of [
     'DATABASE_URL',
     'QUEUE_URL',
@@ -56,8 +76,7 @@ export function checkRelease(web: Env, api: Env, worker: Env, migration: Env) {
     'S3_REGION',
     'S3_ENDPOINT',
     'S3_FORCE_PATH_STYLE',
-    'S3_ACCESS_KEY_ID',
-    'S3_SECRET_ACCESS_KEY',
+    ...(mode === 'static' ? ['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] : []),
     'CREDENTIAL_ENCRYPTION_KEY',
     'PROVIDER_ALLOWED_BASE_URLS'
   ])

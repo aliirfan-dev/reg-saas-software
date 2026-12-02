@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { manifests } from './fixtures/release-env.js';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect } from 'vitest';
@@ -74,6 +74,56 @@ describe('production release gate', () => {
     expect(() => checkRelease(web, { ...api, SMTP_PASSWORD: '' }, worker, migration)).toThrow(
       'SMTP_PASSWORD'
     );
+  });
+  it('compares effective credential modes and targets while permitting different task identities', () => {
+    const { web, api, worker, migration } = manifests();
+    const chain = (env: NodeJS.ProcessEnv, id: string) => {
+      const role: NodeJS.ProcessEnv = {
+        ...env,
+        S3_CREDENTIAL_MODE: 'default-chain',
+        AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: '/v2/credentials/' + id
+      };
+      delete role.S3_ACCESS_KEY_ID;
+      delete role.S3_SECRET_ACCESS_KEY;
+      return role;
+    };
+    const a = chain(api, 'api'),
+      w = chain(worker, 'worker');
+    expect(() => checkRelease(web, a, w, migration)).not.toThrow();
+    const ecsApi: NodeJS.ProcessEnv = { ...a, S3_CREDENTIAL_MODE: 'ecs-task-role' };
+    const ecsWorker: NodeJS.ProcessEnv = { ...w, S3_CREDENTIAL_MODE: 'ecs-task-role' };
+    delete ecsApi.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI;
+    delete ecsWorker.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI;
+    expect(() => checkRelease(web, ecsApi, ecsWorker, migration)).not.toThrow();
+
+    const locator = 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI';
+    const apiPath = '/v2/credentials/' + randomUUID();
+    const workerPath = '/v2/credentials/' + randomUUID();
+    for (const path of [apiPath, '']) {
+      expect(() => checkRelease(web, { ...ecsApi, [locator]: path }, ecsWorker, migration)).toThrow(
+        locator
+      );
+      expect(() => checkRelease(web, ecsApi, { ...ecsWorker, [locator]: path }, migration)).toThrow(
+        locator
+      );
+    }
+    expect(apiPath).not.toBe(workerPath);
+    expect(loadConfig({ ...ecsApi, [locator]: apiPath })[locator]).toBe(apiPath);
+    expect(loadConfig({ ...ecsWorker, [locator]: workerPath })[locator]).toBe(workerPath);
+    expect(() => checkRelease(web, ecsApi, w, migration)).toThrow('S3_CREDENTIAL_MODE');
+    expect(() =>
+      checkRelease(web, ecsApi, { ...ecsWorker, AWS_PROFILE: 'override' }, migration)
+    ).toThrow('AWS_PROFILE');
+    expect(() => checkRelease(web, a, worker, migration)).toThrow('S3_CREDENTIAL_MODE');
+    expect(() => checkRelease(web, a, { ...w, S3_REGION: 'different' }, migration)).toThrow(
+      'S3_REGION'
+    );
+    expect(() =>
+      checkRelease(web, api, { ...worker, S3_CREDENTIAL_MODE: 'static' }, migration)
+    ).not.toThrow();
+    expect(() =>
+      checkRelease(web, api, { ...worker, S3_SECRET_ACCESS_KEY: 'different' }, migration)
+    ).toThrow('S3_SECRET_ACCESS_KEY');
   });
   it('checks mounted role files through the offline release command without outputting values', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'rag-release-fixture-'));

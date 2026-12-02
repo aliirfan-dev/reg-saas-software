@@ -2,28 +2,20 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
-  S3Client
+  S3Client,
+  type S3ClientConfig
 } from '@aws-sdk/client-s3';
 import type { PrivateObjectStorage, StoredDocument } from '@rag/rag';
 export class S3PrivateStorage implements PrivateObjectStorage {
   private readonly client: S3Client;
   constructor(
     private readonly bucket: string,
-    config: {
-      endpoint?: string;
-      region: string;
-      accessKeyId: string;
-      secretAccessKey: string;
-      forcePathStyle?: boolean;
-    }
+    config: Pick<
+      S3ClientConfig,
+      'region' | 'credentials' | 'endpoint' | 'forcePathStyle' | 'ignoreConfiguredEndpointUrls'
+    >
   ) {
-    const clientConfig = {
-      region: config.region,
-      credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
-      ...(config.endpoint ? { endpoint: config.endpoint } : {}),
-      ...(config.forcePathStyle === undefined ? {} : { forcePathStyle: config.forcePathStyle })
-    };
-    this.client = new S3Client(clientConfig);
+    this.client = new S3Client(config);
   }
   keyFor(tenantId: string, documentId: string) {
     return `tenants/${tenantId}/documents/${documentId}`;

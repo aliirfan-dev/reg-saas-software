@@ -53,6 +53,9 @@ importers:
       '@aws-sdk/client-s3':
         specifier: ^3.1161.0
         version: 3.1161.0
+      '@aws-sdk/credential-provider-http':
+        specifier: 3.972.82
+        version: 3.972.82
       '@rag/rag':
         specifier: workspace:*
         version: link:../../packages/rag

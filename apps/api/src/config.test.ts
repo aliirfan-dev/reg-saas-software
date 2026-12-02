@@ -27,6 +27,42 @@ describe('storage configuration', () => {
       }).STORAGE_DRIVER
     ).toBe('s3');
   });
+  it.each([
+    'S3_ENDPOINT',
+    'AWS_ENDPOINT_URL',
+    'AWS_ENDPOINT_URL_S3',
+    'AWS_ENDPOINT_URL_STS',
+    'AWS_PROFILE',
+    'AWS_SHARED_CREDENTIALS_FILE',
+    'AWS_CONFIG_FILE',
+    'AWS_ACCESS_KEY_ID',
+    'AWS_SECRET_ACCESS_KEY',
+    'AWS_SESSION_TOKEN',
+    'S3_ACCESS_KEY_ID',
+    'S3_SECRET_ACCESS_KEY'
+  ])('rejects %s in default-chain mode', (name) => {
+    expect(() =>
+      loadConfig({
+        ...base,
+        STORAGE_DRIVER: 's3',
+        S3_BUCKET: 'private',
+        S3_REGION: 'us-east-1',
+        S3_CREDENTIAL_MODE: 'default-chain',
+        [name]: 'unexpected'
+      })
+    ).toThrow(name);
+  });
+  it('validates the selected credential mode', () => {
+    const env = { ...base, STORAGE_DRIVER: 's3', S3_BUCKET: 'private', S3_REGION: 'us-east-1' };
+    expect(loadConfig({ ...env, S3_CREDENTIAL_MODE: 'default-chain' }).S3_CREDENTIAL_MODE).toBe(
+      'default-chain'
+    );
+    expect(() => loadConfig({ ...env, S3_CREDENTIAL_MODE: 'other' })).toThrow('S3_CREDENTIAL_MODE');
+    expect(
+      loadConfig({ ...env, S3_ACCESS_KEY_ID: 'id', S3_SECRET_ACCESS_KEY: 'secret' })
+        .S3_CREDENTIAL_MODE
+    ).toBe('static');
+  });
   it.each(['S3_REGION', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'])(
     'rejects a missing or blank %s without revealing credentials',
     (name) => {

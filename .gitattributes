@@ -1,4 +1,5 @@
 scripts/recovery.sh text eol=lf
+apps/api/src/fixtures/recovery-s3-cli.sh text eol=lf
 scripts/release-entrypoint.sh text eol=lf
 packages/database/migrations/*.sql -text
 
