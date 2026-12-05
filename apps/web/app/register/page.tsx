@@ -59,7 +59,7 @@ export default function Register() {
           />
         </label>
         {error && <p role="alert">{error}</p>}
-        <button disabled={!ready || busy}>{busy ? 'Creating workspace�' : 'Create account'}</button>
+        <button disabled={!ready || busy}>{busy ? 'Creating workspace…' : 'Create account'}</button>
         <Link href="/login">Sign in</Link>
       </form>
     </main>

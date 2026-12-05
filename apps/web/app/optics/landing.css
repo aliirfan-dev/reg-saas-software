@@ -1,0 +1,398 @@
+.launch {
+  --measure: min(1320px, 90vw);
+  background: var(--ink);
+  color: var(--text);
+  overflow: clip;
+}
+.launch-nav,
+.launch-foot,
+.launch-end,
+.trust-panel,
+.instrument-story {
+  width: var(--measure);
+  margin: auto;
+}
+.launch a {
+  text-decoration: none;
+}
+.launch-nav,
+.launch-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 22px 0;
+  border-bottom: 1px solid var(--line);
+}
+.wordmark {
+  font:
+    900 2rem/0.9 Arial,
+    sans-serif;
+  letter-spacing: -0.1em;
+  color: var(--text);
+}
+.wordmark span {
+  color: var(--accent);
+}
+.chapter-links,
+.launch-actions {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+}
+.chapter-links a,
+.login-link,
+.explore,
+.launch-foot > a:last-child {
+  font-weight: 600;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+.login-link {
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 10px 20px;
+}
+.login-link span,
+.explore span {
+  color: var(--accent);
+  margin-left: 0.4rem;
+}
+.instrument-story {
+  display: grid;
+  grid-template-columns: 0.94fr 1.06fr;
+  align-items: start;
+}
+.intro {
+  grid-area: 1/1;
+  align-self: center;
+  padding: 50px 0;
+}
+.intro h1 {
+  font:
+    550 clamp(4.7rem, 7.8vw, 8.1rem)/0.91 'Segoe UI',
+    Arial,
+    sans-serif;
+  letter-spacing: -0.085em;
+  margin: 1.8rem 0;
+}
+.intro em {
+  font-family: Georgia, serif;
+  font-weight: 400;
+  color: var(--accent);
+  letter-spacing: -0.085em;
+}
+.scope,
+.instrument figcaption {
+  font:
+    600 0.68rem/1.5 Consolas,
+    monospace;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: #bdc9be;
+}
+.scope {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+.scope > span {
+  width: 23px;
+  height: 2px;
+  background: var(--accent);
+}
+.intro > p,
+.optical-chapter > p:last-child,
+.launch-end p,
+.trust-panel dd {
+  max-width: 41ch;
+  color: var(--muted);
+  font-size: clamp(1rem, 1.4vw, 1.24rem);
+  line-height: 1.62;
+}
+.launch-actions {
+  margin-top: 2.2rem;
+  flex-wrap: wrap;
+  gap: 1.4rem;
+}
+.launch-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.5rem;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #0b1008 !important;
+  font-weight: 700;
+  padding: 1rem 1.25rem;
+}
+.launch-cta:hover {
+  background: #c4ff80;
+}
+.instrument {
+  --orbit: 0;
+  position: sticky;
+  top: 5vh;
+  grid-area: 1/2/3/3;
+  margin: 0;
+  height: min(82vh, 740px);
+  min-height: 470px;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.intro {
+  min-height: min(82vh, 740px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.optic-grid {
+  position: absolute;
+  inset: 0 -5%;
+  background:
+    radial-gradient(ellipse at 49% 59%, #273428 0%, transparent 61%),
+    repeating-linear-gradient(0deg, transparent 0 39px, #52674e2b 40px),
+    repeating-linear-gradient(90deg, transparent 0 39px, #52674e2b 40px);
+  mask-image: radial-gradient(ellipse, #000 42%, transparent 73%);
+}
+.reticle {
+  position: absolute;
+  width: 78%;
+  aspect-ratio: 1;
+  border: 1px dashed #64796355;
+  border-radius: 50%;
+  transform: rotate(-12deg) scaleY(0.8);
+}
+.bench {
+  position: relative;
+  width: 67%;
+  max-width: 450px;
+  aspect-ratio: 1;
+  perspective: 1050px;
+}
+.assembly {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  transform: translateY(8%) rotateX(calc(48deg - var(--orbit) * 13deg))
+    rotateZ(calc(-27deg + var(--orbit) * 41deg));
+}
+.assembly > div {
+  position: absolute;
+}
+.board {
+  inset: 0;
+  background: center/contain url('/optics/substrate.webp');
+  border-radius: 6%;
+  box-shadow:
+    0 4px #515c53,
+    0 9px #141b17,
+    0 35px 32px #0009;
+}
+.slice {
+  inset: 7%;
+  border-radius: 9%;
+  background:
+    linear-gradient(119deg, #e0fbc220, transparent 40%, #aff5a62b),
+    repeating-linear-gradient(0deg, transparent 0 7px, #96bb8527 8px);
+  border: 1px solid #b4dc9a9c;
+  box-shadow:
+    inset 0 0 12px #c6ffa019,
+    0 2px #364a36;
+  transform: translateZ(calc(8px + var(--layer) * (5px + var(--orbit) * 4px)));
+}
+.slice:nth-child(5) {
+  border-color: var(--accent);
+  box-shadow: 0 0 12px #9aff474d;
+}
+.collar,
+.iris {
+  inset: 10%;
+  border-radius: 50%;
+  background: center/cover url('/optics/aperture.webp');
+  transform: translateZ(calc(67px + var(--orbit) * 45px));
+  box-shadow:
+    0 2px #818982,
+    0 4px #373f39,
+    0 7px #171b18,
+    0 9px #606a60,
+    0 12px #333a33,
+    0 16px #171b18,
+    0 21px 12px #040604a3;
+}
+.collar {
+  inset: 9%;
+  transform: translateZ(calc(47px + var(--orbit) * 32px));
+}
+.instrument figcaption {
+  position: absolute;
+  bottom: 7%;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  font-size: 0.61rem;
+  color: var(--muted);
+}
+.calibration {
+  width: 32px;
+  height: 9px;
+  background: repeating-linear-gradient(90deg, #99a795 0 1px, transparent 1px 4px);
+}
+.caption-separator {
+  color: var(--accent);
+}
+.hero-film {
+  position: absolute;
+  width: 100%;
+  height: 83%;
+  object-fit: contain;
+}
+.chapter-list {
+  grid-area: 2/1;
+}
+.optical-chapter {
+  min-height: 55vh;
+  padding: clamp(3rem, 8vw, 8rem) 0;
+  border-top: 1px solid var(--line);
+}
+.launch h2 {
+  font-size: clamp(2.7rem, 4.8vw, 5.4rem);
+  line-height: 1;
+  letter-spacing: -0.065em;
+  font-weight: 520;
+  max-width: 14ch;
+  margin: 1rem 0;
+}
+.trust-panel,
+.launch-end {
+  border-top: 1px solid var(--line);
+  padding: clamp(3rem, 7vw, 7rem) 0;
+}
+.trust-panel dl {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2rem;
+  margin: 3rem 0 0;
+}
+.trust-panel dt {
+  font-weight: 700;
+  color: var(--text);
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+}
+.trust-panel dd {
+  margin: 0.8rem 0 0;
+  font-size: 1rem;
+}
+.launch-end {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}
+.launch-end h2 {
+  color: var(--accent);
+}
+.launch-foot {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  padding: 2rem 0;
+}
+.launch-skip {
+  position: absolute;
+  left: 0.5rem;
+  top: -10rem;
+  z-index: 10;
+  background: var(--panel);
+  padding: 1rem;
+}
+.launch-skip:focus {
+  top: 0.5rem;
+}
+@media (max-width: 760px) {
+  .instrument-story {
+    display: flex;
+    flex-direction: column;
+  }
+  .instrument {
+    order: 1;
+    position: relative;
+    top: 0;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    aspect-ratio: 1.36;
+  }
+  .intro {
+    order: 0;
+    min-height: 0;
+    padding: 3.2rem 0 1rem;
+  }
+  .chapter-list {
+    order: 2;
+  }
+  .intro h1 {
+    font-size: clamp(3.9rem, 13vw, 6rem);
+    margin: 1rem 0;
+  }
+  .intro > p {
+    margin: 0.4rem 0;
+  }
+  .launch-actions {
+    margin-top: 1.2rem;
+  }
+  .chapter-links {
+    display: none;
+  }
+  .bench {
+    width: 54%;
+  }
+  .instrument figcaption {
+    bottom: 1%;
+  }
+  .optical-chapter {
+    min-height: 0;
+    padding: 3.5rem 0;
+  }
+  .trust-panel dl {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+  .launch-end {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .hero-film {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-film {
+    display: none;
+  }
+}
+.voice-trace {
+  position: absolute;
+  bottom: 14%;
+  height: 50px;
+  width: 60%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  opacity: clamp(0, calc((var(--orbit) - 0.62) * 4), 1);
+}
+.voice-trace i {
+  background: var(--accent);
+  width: 3px;
+  border-radius: 2px;
+}
+
+@media (min-width: 761px) {
+  .optical-chapter:last-child {
+    min-height: calc(min(82vh, 740px) + 5vh);
+  }
+  .voice-trace {
+    bottom: 11%;
+  }
+}

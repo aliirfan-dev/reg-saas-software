@@ -1,7 +1,15 @@
+import {
+  recordIssue,
+  allocate,
+  billingWrite,
+  changeTerm,
+  lifecycleInput
+} from './billing/manual.js';
 import { logEvent } from './operations.js';
 import { MailDeliveryError } from './mail.js';
 import { EmailSchema } from '@rag/shared';
-import { hashPassword } from '@rag/security';
+import { effectiveStatus, getEntitlement } from './billing/entitlements.js';
+import { hashPassword, hashToken } from '@rag/security';
 import { AuthenticationService, cookieValue } from './auth.js';
 import {
   billingId,
@@ -76,47 +84,34 @@ class PlanLimitError extends Error {
   }
 }
 
-async function enforcePlanLimit(
+type Resource = 'chatbots' | 'documents' | 'storageBytes';
+async function enforcePlanLimits(
   client: ScopedClient,
-  resource: 'chatbots' | 'documents' | 'storageBytes',
-  addition = 0
+  additions: ReadonlyArray<readonly [Resource, number]>
 ) {
-  await client.query("SELECT pg_advisory_xact_lock(hashtext(app_tenant_id()::text || ':' || $1))", [
-    resource
-  ]);
-  const subscription = await client.query<{
-    status: string;
-    plan_id: string | null;
-    starts_at: string | null;
-    ends_at: string | null;
-    limits: unknown;
-  }>(
-    'SELECT s.status,s.starts_at,s.ends_at,p.id as plan_id,p.limits FROM subscriptions s LEFT JOIN plans p ON p.id=s.plan_id WHERE s.tenant_id=app_tenant_id() ORDER BY s.created_at DESC LIMIT 1'
-  );
-  const current = subscription.rows[0];
-  if (!current) {
-    if (process.env.NODE_ENV === 'production') throw new PlanLimitError('subscription');
-    return;
+  // Uploads lock documents then storage before evaluating one authoritative plan.
+  for (const [resource] of additions) {
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext(app_tenant_id()::text || ':' || $1))",
+      [resource]
+    );
   }
-  if (
-    !current.plan_id ||
-    (current.starts_at && new Date(current.starts_at) > new Date()) ||
-    current.status !== 'active' ||
-    (current.ends_at && new Date(current.ends_at) <= new Date())
-  )
-    throw new PlanLimitError('subscription');
+  const { subscription: current, allowed } = await getEntitlement(client);
+  if (!allowed) throw new PlanLimitError('subscription');
+  if (!current) return;
   const limits = current.limits;
   if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return;
-  const limit = (limits as Record<string, unknown>)[resource];
-  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0) return;
-  const column =
-    resource === 'chatbots' ? 'chatbots' : resource === 'documents' ? 'documents' : 'documents';
-  const aggregate = resource === 'storageBytes' ? 'COALESCE(sum(byte_size),0)' : 'count(*)';
-  const filter = resource === 'chatbots' ? '' : ' WHERE deleted_at IS NULL';
-  const used = await client.query<{ value: string }>(
-    `SELECT ${aggregate}::text AS value FROM ${column}${filter}`
-  );
-  if (Number(used.rows[0]?.value ?? 0) + addition > limit) throw new PlanLimitError(resource);
+  for (const [resource, addition] of additions) {
+    const limit = (limits as Record<string, unknown>)[resource];
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0) continue;
+    const column = resource === 'chatbots' ? 'chatbots' : 'documents';
+    const aggregate = resource === 'storageBytes' ? 'COALESCE(sum(byte_size),0)' : 'count(*)';
+    const filter = resource === 'chatbots' ? '' : ' WHERE deleted_at IS NULL';
+    const used = await client.query<{ value: string }>(
+      `SELECT ${aggregate}::text AS value FROM ${column}${filter}`
+    );
+    if (Number(used.rows[0]?.value ?? 0) + addition > limit) throw new PlanLimitError(resource);
+  }
 }
 
 export async function handleApiRequest(r: Request, s: Services): Promise<Response> {
@@ -627,9 +622,11 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       botId = chat[2]!;
     if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
       return json({ error: 'FORBIDDEN' }, 403);
-    if (!csrf(r) || (await limited('playground', 20))) return json({ error: 'CSRF_INVALID' }, 403);
-    const v = body as { question?: string };
-    if (!v.question?.trim() || !s.rag) return json({ error: 'INVALID_INPUT' }, 400);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('playground', 20)) return json({ error: 'RATE_LIMITED' }, 429);
+    const v = body as { question?: unknown } | null;
+    if (typeof v?.question !== 'string' || !v.question.trim() || v.question.length > 4000 || !s.rag)
+      return json({ error: 'INVALID_INPUT' }, 400);
     try {
       const question = v.question.trim();
       const scope = { tenantId, userId: principal.userId };
@@ -689,25 +686,29 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       return json(
         await s.database
           .query(
-            'SELECT id,name,billing_interval,amount_cents,limits,is_active,created_at FROM plans ORDER BY amount_cents,name'
+            'SELECT id,name,billing_interval,amount_cents,currency,limits,is_active,created_at FROM plans ORDER BY amount_cents,name'
           )
           .then((result) => result.rows)
       );
     if (r.method === 'POST') {
-      if (!csrf(r) || (await limited('admin-plan', 20)))
-        return json({ error: 'CSRF_INVALID' }, 403);
+      if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+      if (await limited('admin-plan', 20)) return json({ error: 'RATE_LIMITED' }, 429);
       const parsed = planInput.safeParse(body);
       if (!parsed.success) return json({ error: 'INVALID_INPUT' }, 400);
       const value = parsed.data;
-      const created = await s.database.query(
-        'INSERT INTO plans (name,billing_interval,amount_cents,limits) VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT (name) DO NOTHING RETURNING id,name,billing_interval,amount_cents,limits,is_active,created_at',
-        [
-          value.name.trim(),
-          value.billingInterval,
-          value.amountCents,
-          JSON.stringify(value.limits ?? {})
-        ]
-      );
+      const created = await s.database.withTransaction(async (c) => {
+        await c.query("SELECT set_config('app.plan_session_digest',$1,true)", [hashToken(token!)]);
+        return c.query(
+          'INSERT INTO plans (name,billing_interval,amount_cents,limits,currency) VALUES ($1,$2,$3,$4::jsonb,$5) ON CONFLICT (name) DO NOTHING RETURNING id,name,billing_interval,amount_cents,currency,limits,is_active,created_at',
+          [
+            value.name.trim(),
+            value.billingInterval,
+            value.amountCents,
+            JSON.stringify(value.limits ?? {}),
+            value.currency ?? null
+          ]
+        );
+      });
       return created.rows[0]
         ? json(created.rows[0], 201)
         : json({ error: 'PLAN_NAME_IN_USE' }, 409);
@@ -717,23 +718,28 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   const adminPlan = url.pathname.match(/^\/v1\/admin\/plans\/([^/]+)$/);
   if (adminPlan && r.method === 'PATCH') {
     if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
-    if (!csrf(r) || (await limited('admin-plan', 20))) return json({ error: 'CSRF_INVALID' }, 403);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('admin-plan', 20)) return json({ error: 'RATE_LIMITED' }, 429);
     const parsed = planChanges.safeParse(body);
     if (!parsed.success || !billingId.safeParse(adminPlan[1]).success)
       return json({ error: 'INVALID_INPUT' }, 400);
     const value = parsed.data;
     try {
-      const updated = await s.database.query(
-        'UPDATE plans SET name=COALESCE($1,name),amount_cents=COALESCE($2,amount_cents),limits=COALESCE($3::jsonb,limits),is_active=COALESCE($4,is_active),billing_interval=COALESCE($6,billing_interval),updated_at=now() WHERE id=$5 RETURNING id,name,billing_interval,amount_cents,limits,is_active,created_at',
-        [
-          value.name?.trim() || null,
-          value.amountCents ?? null,
-          value.limits === undefined ? null : JSON.stringify(value.limits),
-          value.isActive ?? null,
-          adminPlan[1],
-          value.billingInterval ?? null
-        ]
-      );
+      const updated = await s.database.withTransaction(async (c) => {
+        await c.query("SELECT set_config('app.plan_session_digest',$1,true)", [hashToken(token!)]);
+        return c.query(
+          'UPDATE plans SET name=COALESCE($1,name),amount_cents=COALESCE($2,amount_cents),limits=COALESCE($3::jsonb,limits),is_active=COALESCE($4,is_active),billing_interval=COALESCE($6,billing_interval),currency=COALESCE($7,currency),updated_at=now() WHERE id=$5 RETURNING id,name,billing_interval,amount_cents,currency,limits,is_active,created_at',
+          [
+            value.name?.trim() || null,
+            value.amountCents ?? null,
+            value.limits === undefined ? null : JSON.stringify(value.limits),
+            value.isActive ?? null,
+            adminPlan[1],
+            value.billingInterval ?? null,
+            value.currency ?? null
+          ]
+        );
+      });
       return updated.rows[0] ? json(updated.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
     } catch (error) {
       if ((error as { code?: string }).code === '23505')
@@ -761,19 +767,27 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           .rows[0];
         if (!tenant) return null;
         const subscriptions = await c.query(
-          `SELECT s.id,p.name AS plan_name,s.billing_interval,s.starts_at,s.ends_at,
-        CASE WHEN s.status='active' AND s.ends_at<=now() THEN 'expired'
-             WHEN s.status='active' AND s.starts_at>now() THEN 'scheduled' ELSE s.status::text END AS status
-        FROM subscriptions s LEFT JOIN plans p ON p.id=s.plan_id WHERE s.tenant_id=app_tenant_id()
+          `SELECT s.id,p.name AS plan_name,s.cancel_at_end,s.renew_manually_billed,s.revision,p.currency,s.billing_interval,s.starts_at,s.ends_at,
+        ${effectiveStatus} AS status
+        FROM subscriptions s LEFT JOIN plan_terms p ON (p.plan_id,p.revision)=(s.plan_id,s.revision)
+        CROSS JOIN (SELECT statement_timestamp() AS at) instant WHERE s.tenant_id=app_tenant_id()
         ORDER BY s.created_at DESC,s.id LIMIT 26 OFFSET $1`,
           [offset]
         );
         const invoices = await c.query(
-          'SELECT id,subscription_id,amount_cents,status,due_at,paid_at,notes,created_at FROM invoices WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id LIMIT 26 OFFSET $1',
+          `SELECT id,subscription_id,amount_cents,status,due_at,paid_at,notes,created_at,currency,line_items,paid_cents,credit_cents,outstanding_cents,(status='open' AND due_at<now()) AS overdue FROM billing_balances WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id LIMIT 26 OFFSET $1`,
+          [offset]
+        );
+        const issues = await c.query(
+          'SELECT id,invoice_id,reason,created_at FROM billing_payment_issues WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id LIMIT 26 OFFSET $1',
+          [offset]
+        );
+        const credits = await c.query(
+          'SELECT cr.id,cr.invoice_id,cr.amount_cents,cr.reason,i.currency,cr.created_at FROM billing_credits cr JOIN invoices i ON (i.tenant_id,i.id)=(cr.tenant_id,cr.invoice_id) WHERE cr.tenant_id=app_tenant_id() ORDER BY cr.created_at DESC,cr.id LIMIT 26 OFFSET $1',
           [offset]
         );
         const payments = await c.query(
-          'SELECT id,invoice_id,amount_cents,reference,created_at FROM payment_records WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id LIMIT 26 OFFSET $1',
+          'SELECT p.id,p.invoice_id,p.amount_cents,p.reference,i.currency,p.created_at FROM payment_records p JOIN invoices i ON (i.tenant_id,i.id)=(p.tenant_id,p.invoice_id) WHERE p.tenant_id=app_tenant_id() ORDER BY p.created_at DESC,p.id LIMIT 26 OFFSET $1',
           [offset]
         );
         return {
@@ -781,7 +795,11 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           subscriptions: subscriptions.rows.slice(0, 25),
           invoices: invoices.rows.slice(0, 25),
           payments: payments.rows.slice(0, 25),
-          hasNext: [subscriptions, invoices, payments].some((result) => result.rows.length > 25)
+          issues: issues.rows.slice(0, 25),
+          credits: credits.rows.slice(0, 25),
+          hasNext: [subscriptions, invoices, payments, credits, issues].some(
+            (result) => result.rows.length > 25
+          )
         };
       }
     );
@@ -789,91 +807,181 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   }
   if (adminSubscription && r.method === 'POST') {
     if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
-    if (!csrf(r) || (await limited('admin-billing', 20)))
-      return json({ error: 'CSRF_INVALID' }, 403);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('admin-billing', 20)) return json({ error: 'RATE_LIMITED' }, 429);
     const parsed = subscriptionInput.safeParse(body);
     if (!parsed.success || !billingId.safeParse(adminSubscription[1]).success)
       return json({ error: 'INVALID_INPUT' }, 400);
     const value = parsed.data;
-    return s.database.withTenantScope(
+    return billingWrite(
+      s.database,
       { tenantId: adminSubscription[1]!, userId: principal.userId },
+      r,
+      value,
       async (c) => {
         const tenant = await c.query('SELECT id FROM tenants WHERE id=app_tenant_id() FOR UPDATE');
         if (!tenant.rows[0]) return json({ error: 'NOT_FOUND' }, 404);
-        const plan = await c.query<{ id: string; billing_interval: 'monthly' | 'yearly' }>(
-          'SELECT id,billing_interval FROM plans WHERE id=$1 AND is_active=true FOR SHARE',
+        const plan = await c.query<{
+          id: string;
+          currency: string | null;
+          billing_interval: 'monthly' | 'yearly';
+        }>(
+          'SELECT id,currency,billing_interval FROM plans WHERE id=$1 AND is_active=true FOR SHARE',
           [value.planId]
         );
         const selectedPlan = plan.rows[0];
         if (!selectedPlan) return json({ error: 'PLAN_NOT_FOUND' }, 404);
-        const start = value.startsAt ? new Date(value.startsAt) : new Date();
+        if (selectedPlan.currency && !r.headers.get('idempotency-key'))
+          return json({ error: 'IDEMPOTENCY_KEY_REQUIRED' }, 400);
+        const now = (await c.query<{ at: Date }>('SELECT clock_timestamp() AS at')).rows[0]!.at;
+        const start = value.startsAt ? new Date(value.startsAt) : now;
         const end = value.endsAt
           ? new Date(value.endsAt)
           : nextPeriod(start, selectedPlan.billing_interval);
         if (Number.isNaN(start.valueOf()) || Number.isNaN(end.valueOf()) || end <= start)
           return json({ error: 'INVALID_DATES' }, 400);
-        await c.query(
-          "UPDATE subscriptions SET status='cancelled',updated_at=now() WHERE tenant_id=app_tenant_id() AND status IN ('trial','active','past_due','grace_period')"
+        // The tenant row lock serializes assignments, including the first one.
+        const overlaps = await c.query(
+          `SELECT id, starts_at, ends_at FROM subscriptions WHERE tenant_id=app_tenant_id()
+           AND (status NOT IN ('cancelled','deleting') OR starts_at >= $1)
+           AND (status <> 'cancelled' OR starts_at IS NULL OR updated_at >= starts_at)
+           AND (starts_at IS NULL OR starts_at < $2) AND (ends_at IS NULL OR ends_at > $1)
+           FOR UPDATE`,
+          [start, end]
         );
+        if (
+          overlaps.rows.some(
+            (row) =>
+              start < now ||
+              (row.starts_at && row.starts_at >= start) ||
+              (row.starts_at && row.starts_at > now)
+          )
+        ) {
+          return json({ error: 'SUBSCRIPTION_PERIOD_CONFLICT' }, 409);
+        }
+        if (overlaps.rows.length) {
+          await c.query(
+            'UPDATE subscriptions SET ends_at=$1,updated_at=clock_timestamp() WHERE tenant_id=app_tenant_id() AND id=ANY($2::uuid[])',
+            [start, overlaps.rows.map((row) => row.id)]
+          );
+        }
         const result = await c.query(
           "INSERT INTO subscriptions (tenant_id,plan_id,status,billing_interval,starts_at,ends_at) VALUES (app_tenant_id(),$1,'active',$2,$3,$4) RETURNING id,status,billing_interval,starts_at,ends_at",
           [selectedPlan.id, selectedPlan.billing_interval, start.toISOString(), end.toISOString()]
         );
         await c.query(
           "INSERT INTO audit_logs (tenant_id,actor_user_id,action,target_type,target_id,metadata) VALUES (app_tenant_id(),$1,'subscription.assigned','subscription',$2,$3::jsonb)",
-          [principal.userId, result.rows[0]!.id, JSON.stringify({ planId: selectedPlan.id })]
+          [
+            principal.userId,
+            result.rows[0]!.id,
+            JSON.stringify({
+              planId: selectedPlan.id,
+              startsAt: start,
+              endsAt: end,
+              shortened: overlaps.rows
+            })
+          ]
         );
-        return json(result.rows[0], 201);
+        return json(
+          {
+            ...result.rows[0],
+            status: start > now ? 'scheduled' : end <= now ? 'expired' : 'active'
+          },
+          201
+        );
       }
     );
   }
   const adminInvoices = url.pathname.match(/^\/v1\/admin\/tenants\/([^/]+)\/invoices$/);
   const adminPayment = url.pathname.match(
-    /^\/v1\/admin\/tenants\/([^/]+)\/invoices\/([^/]+)\/payments$/
+    /^\/v1\/admin\/tenants\/([^/]+)\/invoices\/([^/]+)\/(payments|credits|issues)$/
   );
   if (adminInvoices && r.method === 'POST') {
     if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
-    if (!csrf(r) || (await limited('admin-billing', 20)))
-      return json({ error: 'CSRF_INVALID' }, 403);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('admin-billing', 20)) return json({ error: 'RATE_LIMITED' }, 429);
     const parsed = invoiceInput.safeParse(body);
     if (!parsed.success || !billingId.safeParse(adminInvoices[1]).success)
       return json({ error: 'INVALID_INPUT' }, 400);
     const value = parsed.data;
     const dueAt = value.dueAt ? new Date(value.dueAt) : null;
-    const invoice = await s.database.withTenantScope(
+    if (value.currency && !r.headers.get('idempotency-key'))
+      return json({ error: 'IDEMPOTENCY_KEY_REQUIRED' }, 400);
+    return billingWrite(
+      s.database,
       { tenantId: adminInvoices[1]!, userId: principal.userId },
+      r,
+      value,
       async (c) => {
         if (!(await c.query('SELECT id FROM tenants WHERE id=app_tenant_id()')).rows[0])
-          return null;
+          return json({ error: 'SUBSCRIPTION_NOT_FOUND' }, 404);
         if (value.subscriptionId) {
           const subscription = await c.query(
-            'SELECT id FROM subscriptions WHERE id=$1 AND tenant_id=app_tenant_id()',
+            'SELECT s.id,t.currency FROM subscriptions s LEFT JOIN plan_terms t ON (t.plan_id,t.revision)=(s.plan_id,s.revision) WHERE s.id=$1 AND s.tenant_id=app_tenant_id()',
             [value.subscriptionId]
           );
-          if (!subscription.rows[0]) return null;
+          if (!subscription.rows[0]) return json({ error: 'SUBSCRIPTION_NOT_FOUND' }, 404);
+          if (subscription.rows[0].currency && subscription.rows[0].currency !== value.currency)
+            return json({ error: 'CURRENCY_MISMATCH' }, 409);
         }
+        const items =
+          value.items ??
+          (value.currency
+            ? [
+                {
+                  description: (value.notes || 'Manual invoice').slice(0, 250),
+                  quantity: 1,
+                  unitAmount: value.amountCents
+                }
+              ]
+            : null);
         const result = await c.query(
-          "INSERT INTO invoices (tenant_id,subscription_id,amount_cents,status,due_at,notes) VALUES (app_tenant_id(),$1,$2,'open',$3,$4) RETURNING id,amount_cents,status,due_at,notes,created_at",
+          'INSERT INTO invoices (tenant_id,subscription_id,amount_cents,status,due_at,notes,currency,line_items) VALUES (app_tenant_id(),$1,$2,$5,$3,$4,$6,$7) RETURNING id,amount_cents,status,due_at,notes,created_at',
           [
             value.subscriptionId ?? null,
             value.amountCents,
             dueAt?.toISOString() ?? null,
-            value.notes?.trim() || null
+            value.notes?.trim() || null,
+            value.amountCents === 0 ? 'settled_zero' : 'open',
+            value.currency ?? null,
+            items ? JSON.stringify(items) : null
           ]
         );
         await c.query(
           "INSERT INTO audit_logs (tenant_id,actor_user_id,action,target_type,target_id) VALUES (app_tenant_id(),$1,'invoice.created','invoice',$2)",
           [principal.userId, result.rows[0]!.id]
         );
-        return result.rows[0];
+        if (value.amountCents === 0) {
+          await c.query(
+            "INSERT INTO audit_logs (tenant_id,actor_user_id,action,target_type,target_id) VALUES (app_tenant_id(),$1,'invoice.zero_balance_settled','invoice',$2)",
+            [principal.userId, result.rows[0]!.id]
+          );
+        }
+        return json(result.rows[0], 201);
       }
     );
-    return invoice ? json(invoice, 201) : json({ error: 'SUBSCRIPTION_NOT_FOUND' }, 404);
   }
   if (adminPayment && r.method === 'POST') {
     if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
-    if (!csrf(r) || (await limited('admin-billing', 20)))
-      return json({ error: 'CSRF_INVALID' }, 403);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('admin-billing', 20)) return json({ error: 'RATE_LIMITED' }, 429);
+    if (adminPayment[3] === 'issues') {
+      const reason = (body as { reason?: unknown } | null)?.reason;
+      if (
+        !billingId.safeParse(adminPayment[1]).success ||
+        !billingId.safeParse(adminPayment[2]).success ||
+        !r.headers.get('idempotency-key') ||
+        (reason !== 'bank_rejected' && reason !== 'not_received')
+      )
+        return json({ error: 'INVALID_INPUT' }, 400);
+      return billingWrite(
+        s.database,
+        { tenantId: adminPayment[1]!, userId: principal.userId },
+        r,
+        { reason },
+        (c) => recordIssue(c, principal.userId, adminPayment[2]!, reason)
+      );
+    }
     const parsed = paymentInput.safeParse(body);
     if (
       !parsed.success ||
@@ -882,28 +990,45 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     )
       return json({ error: 'INVALID_INPUT' }, 400);
     const value = parsed.data;
-    const payment = await s.database.withTenantScope(
+    return billingWrite(
+      s.database,
       { tenantId: adminPayment[1]!, userId: principal.userId },
-      async (c) => {
-        const invoice = await c.query<{ id: string; amount_cents: number; status: string }>(
-          'SELECT id,amount_cents,status FROM invoices WHERE id=$1 AND tenant_id=app_tenant_id() FOR UPDATE',
-          [adminPayment[2]]
-        );
-        const row = invoice.rows[0];
-        if (!row || row.status !== 'open' || row.amount_cents !== value.amountCents) return null;
-        const record = await c.query(
-          'INSERT INTO payment_records (tenant_id,invoice_id,amount_cents,reference,recorded_by) VALUES (app_tenant_id(),$1,$2,$3,$4) RETURNING id,amount_cents,reference,created_at',
-          [row.id, value.amountCents, value.reference?.trim() || null, principal.userId]
-        );
-        await c.query("UPDATE invoices SET status='paid',paid_at=now() WHERE id=$1", [row.id]);
-        await c.query(
-          "INSERT INTO audit_logs (tenant_id,actor_user_id,action,target_type,target_id) VALUES (app_tenant_id(),$1,'payment.recorded','invoice',$2)",
-          [principal.userId, row.id]
-        );
-        return record.rows[0];
-      }
+      r,
+      value,
+      (c) =>
+        allocate(
+          c,
+          principal.userId,
+          adminPayment[2]!,
+          value.amountCents,
+          value.reference,
+          adminPayment[3] === 'credits',
+          r.headers.get('idempotency-key')
+        )
     );
-    return payment ? json(payment, 201) : json({ error: 'INVOICE_NOT_PAYABLE' }, 409);
+  }
+  const lifecycle = url.pathname.match(
+    /^\/v1\/admin\/tenants\/([^/]+)\/subscriptions\/([^/]+)\/lifecycle$/
+  );
+  if (lifecycle && r.method === 'POST') {
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('admin-billing', 20)) return json({ error: 'RATE_LIMITED' }, 429);
+    const parsed = lifecycleInput.safeParse(body);
+    if (
+      !parsed.success ||
+      !billingId.safeParse(lifecycle[1]).success ||
+      !billingId.safeParse(lifecycle[2]).success ||
+      !r.headers.get('idempotency-key')
+    )
+      return json({ error: 'INVALID_INPUT' }, 400);
+    return billingWrite(
+      s.database,
+      { tenantId: lifecycle[1]!, userId: principal.userId },
+      r,
+      parsed.data,
+      (c) => changeTerm(c, principal.userId, lifecycle[2]!, parsed.data)
+    );
   }
   if (r.method === 'GET' && ['/v1/admin/tenants', '/v1/admin/audit'].includes(url.pathname)) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
@@ -972,21 +1097,85 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     );
     return json({ ...tenant.rows[0], ...details });
   }
+  const download = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/billing\/(invoices|receipts)\/([^/]+)$/
+  );
+  if (download && r.method === 'GET') {
+    const [, tenant, kind, id] = download;
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    if (!billingId.safeParse(tenant).success || !billingId.safeParse(id).success)
+      return json({ error: 'INVALID_INPUT' }, 400);
+    if (!principal.isSuperAdmin && !principal.memberships.has(tenant!))
+      return json({ error: 'FORBIDDEN' }, 403);
+    const record = await s.database.withTenantScope(
+      { tenantId: tenant!, userId: principal.userId },
+      async (c) => {
+        const details =
+          kind === 'invoices'
+            ? await c.query(
+                'SELECT id,subscription_id,amount_cents AS amount_minor,currency,line_items,status,due_at,paid_cents AS paid_minor,credit_cents AS credited_minor,outstanding_cents AS outstanding_minor,created_at FROM billing_balances WHERE tenant_id=app_tenant_id() AND id=$1',
+                [id]
+              )
+            : await c.query(
+                'SELECT p.id,p.invoice_id,p.amount_cents AS received_minor,i.currency,p.created_at FROM payment_records p JOIN invoices i ON (i.tenant_id,i.id)=(p.tenant_id,p.invoice_id) WHERE p.tenant_id=app_tenant_id() AND p.id=$1',
+                [id]
+              );
+        return details.rows[0];
+      }
+    );
+    return record
+      ? new Response(JSON.stringify(record, null, 2), {
+          headers: {
+            'content-type': 'application/json',
+            'cache-control': 'private, no-store',
+            'content-disposition': `attachment; filename="${kind}-${id}.json"`
+          }
+        })
+      : json({ error: 'NOT_FOUND' }, 404);
+  }
   const billing = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/billing$/);
   if (billing && r.method === 'GET') {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
     const tenantId = billing[1]!;
     if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
       return json({ error: 'FORBIDDEN' }, 403);
+    const page = Number(url.searchParams.get('page') ?? 1);
+    if (
+      !billingId.safeParse(tenantId).success ||
+      !Number.isInteger(page) ||
+      page < 1 ||
+      page > 100000
+    )
+      return json({ error: 'INVALID_INPUT' }, 400);
+    const offset = (page - 1) * 50;
     return json(
       await s.database.withTenantScope({ tenantId, userId: principal.userId }, async (c) => {
-        const subscription = await c.query(
-          'SELECT s.id,s.status,s.billing_interval,s.starts_at,s.ends_at,p.name AS plan_name,p.amount_cents,p.limits FROM subscriptions s LEFT JOIN plans p ON p.id=s.plan_id WHERE s.tenant_id=app_tenant_id() ORDER BY s.created_at DESC LIMIT 1'
-        );
+        const { subscription } = await getEntitlement(c);
         const invoices = await c.query(
-          'SELECT id,amount_cents,status,due_at,paid_at,notes,created_at FROM invoices WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC LIMIT 50'
+          `SELECT id,amount_cents,status,due_at,paid_at,notes,created_at,currency,line_items,paid_cents,credit_cents,outstanding_cents,(status='open' AND due_at<now()) AS overdue FROM billing_balances WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id LIMIT 51 OFFSET $1`,
+          [offset]
         );
-        return { subscription: subscription.rows[0] ?? null, invoices: invoices.rows };
+        const payments = await c.query(
+          'SELECT p.id,p.invoice_id,p.amount_cents,i.currency,p.created_at FROM payment_records p JOIN invoices i ON (i.tenant_id,i.id)=(p.tenant_id,p.invoice_id) WHERE p.tenant_id=app_tenant_id() ORDER BY p.created_at DESC,p.id LIMIT 51 OFFSET $1',
+          [offset]
+        );
+        const upcoming = await c.query(
+          "SELECT s.id,s.starts_at,p.name,p.currency,p.amount_cents FROM subscriptions s JOIN plan_terms p ON (p.plan_id,p.revision)=(s.plan_id,s.revision) WHERE s.tenant_id=app_tenant_id() AND s.starts_at>now() AND s.status IN ('active','past_due') ORDER BY s.starts_at LIMIT 1"
+        );
+        const notices = await c.query(
+          `SELECT n.kind,n.target_id,n.created_at FROM billing_notices n WHERE n.tenant_id=app_tenant_id() AND
+          ((n.kind='invoice_overdue' AND EXISTS(SELECT FROM invoices i WHERE i.tenant_id=n.tenant_id AND i.id=n.target_id AND i.status='open')) OR
+           (n.kind='renewal_due' AND EXISTS(SELECT FROM subscriptions s WHERE s.tenant_id=n.tenant_id AND s.id=n.target_id AND s.ends_at>now() AND s.renew_manually_billed AND NOT s.cancel_at_end)))
+          ORDER BY n.created_at DESC,n.kind,n.target_id LIMIT 50`
+        );
+        return {
+          subscription,
+          invoices: invoices.rows.slice(0, 50),
+          hasNext: invoices.rows.length > 50 || payments.rows.length > 50,
+          payments: payments.rows.slice(0, 50),
+          upcoming: upcoming.rows[0] ?? null,
+          notices: notices.rows
+        };
       })
     );
   }
@@ -1360,8 +1549,10 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           id,
           async (transaction) => {
             await transaction(async (c) => {
-              await enforcePlanLimit(c, 'documents', 1);
-              await enforcePlanLimit(c, 'storageBytes', file.size);
+              await enforcePlanLimits(c, [
+                ['documents', 1],
+                ['storageBytes', file.size]
+              ]);
               const botId = typeof chatbotId === 'string' && chatbotId ? chatbotId : null;
               if (botId) {
                 const bot = await c.query(
@@ -1466,7 +1657,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
         if (!name) return json({ error: 'INVALID_INPUT' }, 400);
         try {
           const result = await s.database.withTenantScope(access, async (c) => {
-            await enforcePlanLimit(c, 'chatbots', 1);
+            await enforcePlanLimits(c, [['chatbots', 1]]);
             return c.query(
               'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id, public_id, name, is_active',
               [

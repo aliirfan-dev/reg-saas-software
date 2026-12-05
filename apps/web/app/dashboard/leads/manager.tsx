@@ -20,18 +20,31 @@ export default function LeadsManager({
   const [leads, setLeads] = useState(initialLeads);
   const [q, setQ] = useState('');
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(''),
+    [notice, setNotice] = useState('');
   async function update(lead: Lead, status: string, notes: string) {
-    const r = await tenantFetch(`/api/tenants/${tenantId}/leads/${lead.id}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ status, notes })
-    });
-    if (!r.ok) {
-      setError('Unable to save lead.');
-      return;
+    if (saving) return;
+    setSaving(lead.id);
+    setError('');
+    setNotice('');
+    try {
+      const r = await tenantFetch(`/api/tenants/${tenantId}/leads/${lead.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status, notes })
+      });
+      if (!r.ok) {
+        setError('Unable to save lead.');
+        return;
+      }
+      const next = await r.json();
+      setLeads((rows) => rows.map((x) => (x.id === lead.id ? { ...x, ...next } : x)));
+      setNotice('Lead saved.');
+    } catch {
+      setError('Could not save this lead. Try again.');
+    } finally {
+      setSaving('');
     }
-    const next = await r.json();
-    setLeads(leads.map((x) => (x.id === lead.id ? { ...x, ...next } : x)));
   }
   const shown = leads.filter((x) =>
     `${x.email ?? ''} ${x.name ?? ''}`.toLowerCase().includes(q.toLowerCase())
@@ -40,8 +53,17 @@ export default function LeadsManager({
     <main className="page">
       <p className="eyebrow">CLIENT WORKSPACE</p>
       <h1>Leads</h1>
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search leads" />
-      {error && <p className="error">{error}</p>}
+      <label>
+        Search leads
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search leads" />
+      </label>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      {!shown.length && <p className="panel">No leads match this search.</p>}
       <div className="table">
         {shown.map((l) => (
           <div key={l.id}>
@@ -50,17 +72,32 @@ export default function LeadsManager({
               <small>
                 {l.email ?? 'Name only'} · consented {new Date(l.consented_at).toLocaleString()}
               </small>
-              <textarea
-                defaultValue={l.notes}
-                onBlur={(e) => update(l, l.status, e.target.value)}
-              />
             </span>
-            <select value={l.status} onChange={(e) => update(l, e.target.value, l.notes)}>
-              <option value="new">New</option>
-              <option value="contacted">Contacted</option>
-              <option value="qualified">Qualified</option>
-              <option value="closed">Closed</option>
-            </select>
+            <form
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const data = new FormData(e.currentTarget);
+                void update(l, String(data.get('status')), String(data.get('notes')));
+              }}
+            >
+              <label>
+                Internal notes
+                <textarea name="notes" maxLength={4000} defaultValue={l.notes} />
+              </label>
+              <label>
+                Lead status
+                <select name="status" defaultValue={l.status}>
+                  <option value="new">New</option>
+                  <option value="contacted">Contacted</option>
+                  <option value="qualified">Qualified</option>
+                  <option value="closed">Closed</option>
+                </select>
+              </label>
+              <button disabled={Boolean(saving)}>
+                {saving === l.id ? 'Saving…' : 'Save lead'}
+              </button>
+            </form>
           </div>
         ))}
       </div>

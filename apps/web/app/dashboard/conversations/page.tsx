@@ -50,7 +50,10 @@ export default async function Conversations({
       <p className="eyebrow">CLIENT WORKSPACE</p>
       <h1>Conversations</h1>
       <form className="botform" action="/dashboard/conversations">
-        <input name="q" defaultValue={term} placeholder="Search conversation messages" />
+        <label>
+          Search messages
+          <input name="q" defaultValue={term} placeholder="Search conversation messages" />
+        </label>
         <button>Search</button>
       </form>
       {conversations.length === 0 ? (
@@ -79,6 +82,11 @@ export default async function Conversations({
             </Link>
           ))}
         </div>
+      )}
+      {params.conversation && !selected && (
+        <p role="alert" className="notice">
+          This conversation could not be opened. Select another conversation or try again.
+        </p>
       )}
       {selected && (
         <section className="panel conversation-detail">

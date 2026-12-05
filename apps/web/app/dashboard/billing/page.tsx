@@ -1,9 +1,14 @@
+import Link from 'next/link';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 
 type Billing = {
+  hasNext: boolean;
   subscription: {
     status: string;
+    cancel_at_end: boolean;
+    currency: string | null;
+    revision: number | null;
     billing_interval: string | null;
     starts_at: string | null;
     ends_at: string | null;
@@ -11,7 +16,25 @@ type Billing = {
     amount_cents: number | null;
     limits: Record<string, unknown> | null;
   } | null;
+  notices: { kind: string; target_id: string }[];
+  payments: {
+    id: string;
+    invoice_id: string;
+    currency: string | null;
+    amount_cents: number;
+    created_at: string;
+  }[];
+  upcoming: {
+    name: string;
+    starts_at: string;
+    amount_cents: number;
+    currency: string | null;
+  } | null;
   invoices: {
+    currency: string | null;
+    outstanding_cents: number;
+    credit_cents: number;
+    overdue: boolean;
     id: string;
     amount_cents: number;
     status: string;
@@ -22,7 +45,19 @@ type Billing = {
   }[];
 };
 
-export default async function Billing() {
+export default async function Billing({
+  searchParams
+}: {
+  searchParams: Promise<{ page?: string }>;
+}) {
+  const page = Number((await searchParams).page ?? 1);
+  if (!Number.isInteger(page) || page < 1 || page > 100000)
+    return (
+      <main className="state">
+        Invalid billing history page.{' '}
+        <Link href="/dashboard/billing">Return to current billing</Link>
+      </main>
+    );
   const cookie = (await cookies()).toString();
   const api = process.env.API_BASE_URL;
   const me = await fetch(`${api}/v1/me`, { headers: { cookie }, cache: 'no-store' });
@@ -31,7 +66,7 @@ export default async function Billing() {
   const identity = (await me.json()) as { memberships: { tenantId: string }[] };
   const tenantId = identity.memberships[0]?.tenantId;
   if (!tenantId) return <main className="state">No tenant workspace is assigned.</main>;
-  const response = await fetch(`${api}/v1/tenants/${tenantId}/billing`, {
+  const response = await fetch(`${api}/v1/tenants/${tenantId}/billing?page=${page}`, {
     headers: { cookie },
     cache: 'no-store'
   });
@@ -42,14 +77,29 @@ export default async function Billing() {
       <p className="eyebrow">CLIENT WORKSPACE</p>
       <h1>Billing</h1>
       <section className="panel">
+        {billing.notices.map((n) => (
+          <p key={n.kind + n.target_id}>
+            {n.kind === 'invoice_overdue'
+              ? 'Manual payment overdue for invoice'
+              : 'Upcoming renewal for subscription'}{' '}
+            {n.target_id}
+          </p>
+        ))}
         <h2>Current subscription</h2>
         {billing.subscription ? (
           <p>
             {billing.subscription.plan_name ?? 'Manual subscription'} ·{' '}
-            {billing.subscription.status}
+            {billing.subscription.status} · revision {billing.subscription.revision ?? 'unrecorded'}
             {billing.subscription.billing_interval
               ? ` · ${billing.subscription.billing_interval}`
               : ''}
+            {billing.subscription.ends_at && (
+              <>
+                {' '}
+                · {billing.subscription.cancel_at_end ? 'Cancels' : 'Period ends'}{' '}
+                {new Date(billing.subscription.ends_at).toLocaleDateString()}
+              </>
+            )}
           </p>
         ) : (
           <p>
@@ -59,6 +109,14 @@ export default async function Billing() {
         )}
       </section>
       <section className="panel">
+        {billing.upcoming && (
+          <p>
+            Next scheduled period · {billing.upcoming.name} ·{' '}
+            {new Date(billing.upcoming.starts_at).toLocaleDateString()} ·{' '}
+            {billing.upcoming.amount_cents} minor units (
+            {billing.upcoming.currency ?? 'currency unrecorded'})
+          </p>
+        )}
         <h2>Invoices</h2>
         {billing.invoices.length === 0 ? (
           <p>No invoices are recorded.</p>
@@ -67,19 +125,51 @@ export default async function Billing() {
             {billing.invoices.map((invoice) => (
               <div key={invoice.id}>
                 <span>
-                  <b>{(invoice.amount_cents / 100).toFixed(2)}</b>
+                  <b>
+                    {invoice.amount_cents} minor units (
+                    {invoice.currency ?? 'legacy currency unrecorded'})
+                  </b>
+                  <small>
+                    Outstanding {invoice.outstanding_cents} · credits {invoice.credit_cents}
+                  </small>
+                  <a
+                    download={'invoice-' + invoice.id + '.json'}
+                    href={'/api/tenants/' + tenantId + '/billing/invoices/' + invoice.id}
+                  >
+                    Download invoice
+                  </a>
                   <small>
                     {invoice.due_at
                       ? `Due ${new Date(invoice.due_at).toLocaleDateString()}`
                       : 'No due date'}
                   </small>
                 </span>
-                <small>{invoice.status}</small>
+                <small>{invoice.overdue ? 'Payment overdue' : invoice.status}</small>
               </div>
             ))}
           </div>
         )}
       </section>
+      <section className="panel">
+        <h2>Payment receipts</h2>
+        {billing.payments.length === 0 && <p>No recorded payments.</p>}
+        {billing.payments.map((p) => (
+          <p key={p.id}>
+            {new Date(p.created_at).toLocaleDateString()} · {p.amount_cents} minor units (
+            {p.currency ?? 'legacy currency unrecorded'}) ·{' '}
+            <a
+              download={'receipt-' + p.id + '.json'}
+              href={'/api/tenants/' + tenantId + '/billing/receipts/' + p.id}
+            >
+              Download receipt for invoice {p.invoice_id}
+            </a>
+          </p>
+        ))}
+      </section>
+      <nav aria-label="Billing history pages">
+        {page > 1 && <Link href={'?page=' + (page - 1)}>Previous page</Link>}{' '}
+        {billing.hasNext && <Link href={'?page=' + (page + 1)}>Next page</Link>}
+      </nav>
     </main>
   );
 }

@@ -7,6 +7,38 @@ afterEach(() => {
   globalThis.fetch = original;
 });
 describe('compatible provider', () => {
+  it('times out a stalled chat request once and permits an explicit retry', async () => {
+    const transport = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async (_url, init) => {
+        const signal = init!.signal!;
+        return new Promise<Response>((_resolve, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        );
+      })
+      .mockResolvedValueOnce(
+        Response.json({
+          choices: [{ message: { content: 'Grounded answer' } }],
+          usage: { prompt_tokens: 3, completion_tokens: 2 }
+        })
+      );
+    const provider = new CompatibleProvider('https://provider.test/v1', transport, 25);
+    const input = {
+      model: 'configured-chat',
+      credential: 'fixture',
+      instructions: 'Use the source',
+      question: 'Dictated question',
+      context: [{ source: 'doc', text: 'Grounded answer' }]
+    };
+    await expect(provider.answer(input)).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(transport).toHaveBeenCalledTimes(1);
+    await expect(provider.answer(input)).resolves.toMatchObject({
+      text: 'Grounded answer',
+      inputTokens: 3,
+      outputTokens: 2
+    });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
   it('sends embedding and chat requests with credential only in authorization', async () => {
     const fetch = vi
       .fn()

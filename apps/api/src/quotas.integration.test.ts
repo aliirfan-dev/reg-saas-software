@@ -1,3 +1,4 @@
+import { meteredProviderCall, TokenBudgetExceeded } from './token-budget.js';
 import { requestContext, providerUsage, loadOperations } from './operations.js';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { mkdtemp, rmdir } from 'node:fs/promises';
@@ -82,7 +83,12 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
       await rmdir(dir);
       await db.query('DELETE FROM sessions WHERE user_id=$1', [userId]);
       await db.query('DELETE FROM tenants WHERE id=$1', [tenantId]);
-      await db.query('DELETE FROM plans WHERE id=$1', [planId]);
+      const cleanup = createDatabase(process.env.MIGRATION_DATABASE_URL!);
+      try {
+        await cleanup.query('DELETE FROM plans WHERE id=$1', [planId]);
+      } finally {
+        await cleanup.close();
+      }
       await db.query('DELETE FROM users WHERE id=$1', [userId]);
       await db.query('DELETE FROM rate_limit_windows WHERE bucket_key=ANY($1::text[])', [
         ['chatbot', 'upload', 'playground'].map((k) => k + ':' + tenantId)
@@ -197,6 +203,120 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
     }
   });
 
+  it('ignores a legacy scheduled term cancelled before it started', async () => {
+    const f = await fixture({ chatbots: 2 }, true);
+    await db.withTenantScope(f.scope, (c) =>
+      c.query(`INSERT INTO subscriptions(tenant_id,plan_id,status,starts_at,ends_at,created_at,updated_at)
+      SELECT tenant_id,plan_id,'cancelled',now()-interval '5 minutes',ends_at,now()-interval '1 day',now()-interval '1 hour'
+      FROM subscriptions WHERE tenant_id=app_tenant_id()`)
+    );
+    expect((await f.post('chatbots', { name: 'Replacement' })).status).toBe(201);
+    expect((await f.ask()).status).toBe(200);
+  });
+
+  it('honors a later legacy undated suspension for both resources and provider work', async () => {
+    const f = await fixture({ chatbots: 2 }, true);
+    await db.withTenantScope(f.scope, (c) =>
+      c.query("INSERT INTO subscriptions(tenant_id,status) VALUES(app_tenant_id(),'suspended')")
+    );
+    expect((await f.post('chatbots', { name: 'Suspended' })).status).toBe(429);
+    expect((await f.ask()).status).toBe(429);
+    expect(f.providerHttp).not.toHaveBeenCalled();
+  });
+
+  it('counts the first reservation in the new term after a transaction crosses its boundary', async () => {
+    const f = await fixture({ requests: 1 });
+    let first = true;
+    const crossing: Database = {
+      ...db,
+      withTenantScope: (scope, fn) =>
+        db.withTenantScope(scope, async (c) => {
+          if (first) {
+            first = false;
+            await c.query(
+              "UPDATE subscriptions SET starts_at=transaction_timestamp()+interval '1 microsecond' WHERE tenant_id=app_tenant_id()"
+            );
+          }
+          return fn(c);
+        })
+    };
+    const dispatch = () =>
+      meteredProviderCall(
+        crossing,
+        f.scope,
+        { kind: 'embedding', provider: 'fixture', model: 'fixture' },
+        1,
+        async () => ({ inputTokens: 1 })
+      );
+    await dispatch();
+    expect(
+      (
+        await db.withTenantScope(f.scope, (c) =>
+          c.query(`SELECT u.created_at>=s.starts_at AS in_period FROM usage_records u
+      JOIN subscriptions s ON s.tenant_id=u.tenant_id WHERE u.tenant_id=app_tenant_id()`)
+        )
+      ).rows[0]?.in_period
+    ).toBe(true);
+    await expect(dispatch()).rejects.toBeInstanceOf(TokenBudgetExceeded);
+  });
+
+  it('excludes usage one microsecond before the effective period', async () => {
+    const f = await fixture({ requests: 1 });
+    await db.withTenantScope(f.scope, async (c) => {
+      await c.query(
+        "UPDATE subscriptions SET starts_at=date_trunc('millisecond',statement_timestamp())-interval '1 second'+interval '500 microseconds' WHERE tenant_id=app_tenant_id()"
+      );
+      await c.query(`INSERT INTO usage_records(tenant_id,kind,outcome,provider,model,created_at)
+        SELECT tenant_id,'embedding','succeeded','fixture','fixture',starts_at-interval '1 microsecond' FROM subscriptions WHERE tenant_id=app_tenant_id()`);
+    });
+    const dispatch = () =>
+      meteredProviderCall(
+        db,
+        f.scope,
+        { kind: 'embedding', provider: 'fixture', model: 'fixture' },
+        1,
+        async () => ({ inputTokens: 1 })
+      );
+    expect(await dispatch()).toEqual({ inputTokens: 1 });
+    await expect(dispatch()).rejects.toBeInstanceOf(TokenBudgetExceeded);
+  });
+
+  it('charges unreserved work to its authorization period even if the provider finishes in the next term', async () => {
+    const f = await fixture({});
+    await meteredProviderCall(
+      db,
+      f.scope,
+      { kind: 'embedding', provider: 'fixture', model: 'fixture' },
+      1,
+      async () => {
+        await db.withTenantScope(f.scope, (c) =>
+          c.query(`INSERT INTO subscriptions(tenant_id,plan_id,status,starts_at)
+        SELECT tenant_id,plan_id,'active',clock_timestamp() FROM subscriptions WHERE tenant_id=app_tenant_id()`)
+        );
+        return { inputTokens: 1 };
+      }
+    );
+    expect(
+      (
+        await db.withTenantScope(f.scope, (c) =>
+          c.query(`SELECT u.created_at < max(s.starts_at) AS prior_period FROM usage_records u
+      JOIN subscriptions s ON s.tenant_id=u.tenant_id WHERE u.tenant_id=app_tenant_id() GROUP BY u.id`)
+        )
+      ).rows[0]?.prior_period
+    ).toBe(true);
+  });
+
+  it('keeps current resource and provider access while a future term is queued', async () => {
+    const f = await fixture({ chatbots: 2 }, true);
+    await db.withTenantScope(f.scope, (c) =>
+      c.query(`INSERT INTO subscriptions(tenant_id,plan_id,status,starts_at,ends_at)
+      SELECT tenant_id,plan_id,'active',ends_at,ends_at+interval '1 month'
+      FROM subscriptions WHERE tenant_id=app_tenant_id()`)
+    );
+    expect((await f.post('chatbots', { name: 'Paid current term' })).status).toBe(201);
+    expect((await f.ask()).status).toBe(200);
+    expect(f.providerHttp).toHaveBeenCalled();
+  });
   it('requires an assigned plan for production resources and provider work', async () => {
     const f = await fixture({});
     await db.withTenantScope(f.scope, (c) =>
@@ -267,6 +387,40 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
       expect(f.providerHttp).not.toHaveBeenCalled();
     }
   );
+
+  it('checks document count and storage against one plan after both quota locks are available', async () => {
+    const f = await fixture({ documents: 1, storageBytes: 0 });
+    let upload: Promise<Response> | undefined;
+    await db.withTenantScope(f.scope, async (c) => {
+      await c.query(
+        "SELECT pg_advisory_xact_lock(hashtext(app_tenant_id()::text||':storageBytes'))"
+      );
+      const form = new FormData();
+      form.set('file', new Blob(['test'], { type: 'text/plain' }), 'test.txt');
+      upload = f.post('documents', form);
+      await vi.waitFor(
+        async () => {
+          const waiting =
+            await c.query(`SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted
+          AND pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS blocked`);
+          expect(waiting.rows[0]?.blocked).toBe(true);
+        },
+        { timeout: 5000 }
+      );
+      await c.query(`UPDATE plans SET limits='{"documents":0,"storageBytes":100}'::jsonb
+        WHERE id IN (SELECT plan_id FROM subscriptions WHERE tenant_id=app_tenant_id())`);
+      // Editing a catalog price no longer changes an assigned revision. Replace
+      // the effective term while the upload is waiting, as the admin API does.
+      await c.query(
+        'UPDATE subscriptions SET ends_at=statement_timestamp() WHERE tenant_id=app_tenant_id()'
+      );
+      await c.query(`INSERT INTO subscriptions(tenant_id,plan_id,status,starts_at)
+        SELECT tenant_id,plan_id,'active',ends_at FROM subscriptions WHERE tenant_id=app_tenant_id()`);
+    });
+    const response = await upload!;
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ resource: 'documents' });
+  });
 
   it('serializes chatbot creation at the last available slot', async () => {
     const f = await fixture({ chatbots: 2 });

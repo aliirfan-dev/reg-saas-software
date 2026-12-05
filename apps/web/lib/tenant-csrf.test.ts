@@ -4,6 +4,21 @@ import { describe, it, expect, vi } from 'vitest';
 import { NextRequest } from 'next/server.js';
 import { GET, POST } from '../app/api/tenants/[tenantId]/[...path]/route';
 describe('tenant write proxy', () => {
+  it('requests fresh tenant data and prevents storage of private list responses', async () => {
+    vi.stubEnv('API_BASE_URL', 'https://api.example');
+    const fetcher = vi.fn().mockResolvedValue(Response.json([]));
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      const response = await GET(new NextRequest('https://app.example/api/tenants/t/documents'), {
+        params: Promise.resolve({ tenantId: 't', path: ['documents'] })
+      });
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(fetcher.mock.calls[0]![1]).toMatchObject({ cache: 'no-store' });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
   it('preserves collection filters and rejects invalid upstream path segments', async () => {
     vi.stubEnv('API_BASE_URL', 'https://api.example');
     const upstream = vi.fn().mockResolvedValue(Response.json([]));
@@ -76,11 +91,19 @@ it('checks admin writes against the canonical external origin even behind a priv
         }),
         { params: Promise.resolve({ path: ['plans'] }) }
       );
-    expect((await submit('http://127.0.0.1:3000', 'proof')).status).toBe(403);
-    expect((await submit('https://console.example.invalid', 'wrong')).status).toBe(403);
+    const hostile = await submit('http://127.0.0.1:3000', 'proof');
+    expect(hostile.status).toBe(403);
+    expect(await hostile.json()).toEqual({ error: 'ORIGIN_FORBIDDEN' });
+    const invalid = await submit('https://console.example.invalid', 'wrong');
+    expect(invalid.status).toBe(403);
+    expect(await invalid.json()).toEqual({ error: 'CSRF_INVALID' });
     expect(upstream).not.toHaveBeenCalled();
     expect((await submit('https://console.example.invalid', 'proof')).status).toBe(200);
     expect(upstream.mock.calls[0]![1].headers.get('x-csrf-token')).toBe('proof');
+    upstream.mockResolvedValueOnce(Response.json({ error: 'RATE_LIMITED' }, { status: 429 }));
+    const limited = await submit('https://console.example.invalid', 'proof');
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ error: 'RATE_LIMITED' });
   } finally {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();

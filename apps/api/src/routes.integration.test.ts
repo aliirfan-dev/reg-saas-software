@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDatabase, type Database } from '@rag/database';
 import { hashPassword, hashToken } from '@rag/security';
+import { RagService } from './rag-service.js';
 import { AuthenticationService } from './auth.js';
 import { DevelopmentMailAdapter, MembershipService } from './memberships.js';
 import { handleApiRequest } from './routes.js';
@@ -56,6 +57,45 @@ live('HTTP security integration', () => {
       });
   });
   afterAll(async () => db.close());
+  it('applies playground authentication, tenant scope, CSRF, bounded text and rate limits to dictated questions', async () => {
+    const auth = new AuthenticationService(db),
+      session = await auth.login('http-owner@example.invalid', 'HTTP secure password');
+    const services = {
+      auth,
+      memberships: new MembershipService(db),
+      limiter: new PostgresRateLimiter(db),
+      mail,
+      database: db,
+      rag: new RagService(db)
+    };
+    const ip = crypto.randomUUID(),
+      headers = {
+        cookie: 'session=' + session!.token + '; csrf=voice',
+        'x-csrf-token': 'voice',
+        'x-forwarded-for': ip
+      };
+    const send = (id: string, question: unknown, h: HeadersInit = headers, bot = publicBot) =>
+      handleApiRequest(
+        request('/v1/tenants/' + id + '/chatbots/' + bot + '/playground', {
+          method: 'POST',
+          headers: h,
+          body: JSON.stringify({ question })
+        }),
+        services
+      );
+    expect((await send(tenant, 'question', {})).status).toBe(401);
+    expect((await send(other, 'question')).status).toBe(403);
+    expect(
+      await (await send(tenant, 'question', { ...headers, 'x-csrf-token': 'invalid' })).json()
+    ).toEqual({ error: 'CSRF_INVALID' });
+    expect((await send(tenant, 'question', headers, crypto.randomUUID())).status).toBe(404);
+    for (const value of [null, 42, '  ', 'x'.repeat(4001)])
+      expect((await send(tenant, value)).status).toBe(400);
+    for (let i = 5; i < 20; i++) expect((await send(tenant, '')).status).toBe(400);
+    const limited = await send(tenant, 'valid transcript');
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ error: 'RATE_LIMITED' });
+  });
   it('treats malformed session cookies as unauthenticated', async () => {
     expect((await handler(request('/v1/me', { headers: { cookie: 'session=%' } }))).status).toBe(
       401

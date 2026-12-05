@@ -119,14 +119,22 @@ export default function ProviderManager({
         <div className="split">
           <label>
             Capability
-            <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+            <select
+              disabled={!!editing || busy}
+              value={kind}
+              onChange={(e) => setKind(e.target.value as typeof kind)}
+            >
               <option value="chat">Chat / completion</option>
               <option value="embedding">Embeddings</option>
             </select>
           </label>
           <label>
             Provider
-            <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+            <select
+              disabled={!!editing || busy}
+              value={provider}
+              onChange={(e) => setProvider(e.target.value)}
+            >
               {names.map((name) => (
                 <option key={name}>{name}</option>
               ))}
@@ -148,20 +156,38 @@ export default function ProviderManager({
             type="password"
             value={secret}
             onChange={(e) => setSecret(e.target.value)}
-            placeholder="Used only to save or test"
-            required
+            autoComplete="off"
+            placeholder={editing ? 'Leave blank to keep the saved key' : 'Enter API key'}
+            required={!editing || baseUrl.trim() !== (editing.configuration.baseUrl ?? '')}
           />
         </label>
         <label>
           Custom base URL {provider === 'openai-compatible' ? '(required)' : '(optional)'}
           <input
             type="url"
+            required={provider === 'openai-compatible' || Boolean(editing?.configuration.baseUrl)}
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
             placeholder="https://provider.example/v1"
           />
         </label>
         <div className="actions">
+          {editing && (
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => {
+                setEditing(null);
+                setSecret('');
+                setModel('');
+                setBaseUrl('');
+                setMessage('');
+              }}
+            >
+              Cancel edit
+            </button>
+          )}
           <button disabled={busy}>{editing ? 'Update configuration' : 'Save configuration'}</button>
           <button
             type="button"
@@ -173,7 +199,11 @@ export default function ProviderManager({
           </button>
         </div>
       </form>
-      {message && <p className="notice">{message}</p>}
+      {message && (
+        <p className="notice" role="status">
+          {message}
+        </p>
+      )}
       <section className="panel">
         <h2>Saved configurations</h2>
         {items.length === 0 ? (

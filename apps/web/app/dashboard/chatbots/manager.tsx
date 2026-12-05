@@ -111,23 +111,33 @@ export default function BotManager({
   return (
     <>
       <form className="botform" onSubmit={create}>
-        <input
-          required
-          maxLength={120}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Chatbot name"
-        />
-        <input
-          required
-          maxLength={500}
-          value={welcome}
-          onChange={(e) => setWelcome(e.target.value)}
-          placeholder="Welcome message"
-        />
+        <label>
+          Chatbot name
+          <input
+            required
+            maxLength={120}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Chatbot name"
+          />
+        </label>
+        <label>
+          Welcome message
+          <input
+            required
+            maxLength={500}
+            value={welcome}
+            onChange={(e) => setWelcome(e.target.value)}
+            placeholder="Welcome message"
+          />
+        </label>
         <button>Create chatbot</button>
       </form>
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
       {bots.length === 0 ? (
         <section className="panel">
           <h2>No chatbots yet</h2>
@@ -146,7 +156,7 @@ export default function BotManager({
                   {b.language} · {b.response_style} · {b.is_active ? 'Active' : 'Disabled'}
                 </small>
               </span>
-              <section>
+              <section className="actions">
                 <button onClick={() => toggle(b)}>{b.is_active ? 'Disable' : 'Enable'}</button>
                 <button onClick={() => openWidgetSettings(b)}>Widget settings</button>
                 <button className="danger" onClick={() => remove(b)}>
@@ -186,9 +196,15 @@ export default function BotManager({
               <button onClick={copySnippet}>Copy installation snippet</button>
             </>
           ) : (
-            <p className="error">Public API URL is not configured for this deployment.</p>
+            <p className="error" role="alert">
+              Public API URL is not configured for this deployment.
+            </p>
           )}
-          {notice && <p className="success">{notice}</p>}
+          {notice && (
+            <p className="success" role="status">
+              {notice}
+            </p>
+          )}
         </section>
       )}
     </>

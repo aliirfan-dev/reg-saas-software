@@ -13,7 +13,12 @@ async function forward(r: NextRequest, params: Promise<{ tenantId: string; path:
   headers.set('cookie', r.headers.get('cookie') ?? '');
   headers.set('x-csrf-token', r.headers.get('x-csrf-token') ?? '');
   const method = r.method;
-  const init: RequestInit & { duplex?: 'half' } = { method, headers, signal: r.signal };
+  const init: RequestInit & { duplex?: 'half' } = {
+    method,
+    headers,
+    cache: 'no-store',
+    signal: r.signal
+  };
   if (r.body && !['GET', 'HEAD'].includes(method)) {
     init.body = r.body;
     init.duplex = 'half';
@@ -28,6 +33,7 @@ async function forward(r: NextRequest, params: Promise<{ tenantId: string; path:
       ...(upstream.headers.has('x-request-id')
         ? { 'x-request-id': upstream.headers.get('x-request-id')! }
         : {}),
+      'cache-control': 'private, no-store',
       'content-type': upstream.headers.get('content-type') ?? 'application/json'
     }
   });

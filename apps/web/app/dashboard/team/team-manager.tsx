@@ -11,12 +11,15 @@ type Member = {
 };
 export default function TeamManager({
   tenantId,
-  initialMembers
+  initialMembers,
+  canManage
 }: {
   tenantId: string;
   initialMembers: Member[];
+  canManage: boolean;
 }) {
-  const [members, setMembers] = useState<Member[]>(initialMembers);
+  const members = initialMembers;
+  const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -32,6 +35,8 @@ export default function TeamManager({
   }
   async function invite(event: React.FormEvent) {
     event.preventDefault();
+    if (busy) return;
+    setBusy(true);
     setError('');
     setNotice('');
     try {
@@ -40,41 +45,70 @@ export default function TeamManager({
       setNotice('Invitation created. Delivery uses the configured mail adapter.');
     } catch {
       setError('Unable to create invitation.');
+    } finally {
+      setBusy(false);
     }
   }
   async function update(member: Member, body: unknown) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
     try {
       await call(`members/${member.user_id}`, 'PATCH', body);
       router.refresh();
+      setNotice('Member updated.');
     } catch {
       setError('Unable to update this member.');
+    } finally {
+      setBusy(false);
     }
   }
   async function remove(member: Member) {
     if (!confirm(`Remove ${member.email}?`)) return;
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
     try {
       await call(`members/${member.user_id}`, 'DELETE');
-      setMembers(members.filter((item) => item.user_id !== member.user_id));
+      router.refresh();
+      setNotice('Member removed.');
     } catch {
       setError('Unable to remove this member.');
+    } finally {
+      setBusy(false);
     }
   }
   return (
     <main className="page">
       <p className="eyebrow">CLIENT WORKSPACE</p>
       <h1>Team</h1>
-      <form className="botform" onSubmit={invite}>
-        <input
-          required
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="member@example.com"
-        />
-        <button>Invite member</button>
-      </form>
-      {error && <p className="error">{error}</p>}
-      {notice && <p className="success">{notice}</p>}
+      {canManage && (
+        <form className="botform" onSubmit={invite}>
+          <label>
+            Invite by email
+            <input
+              required
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="member@example.com"
+            />
+          </label>
+          <button disabled={busy}>Invite member</button>
+        </form>
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p className="success" role="status">
+          {notice}
+        </p>
+      )}
       <div className="table">
         {members.map((member) => (
           <div key={member.user_id}>
@@ -84,23 +118,29 @@ export default function TeamManager({
                 {member.role.replace('_', ' ')} · {member.status}
               </small>
             </span>
-            <section className="actions">
-              <button
-                onClick={() =>
-                  update(member, {
-                    role: member.role === 'client_owner' ? 'client_member' : 'client_owner'
-                  })
-                }
-              >
-                Change role
-              </button>
-              <button onClick={() => update(member, { suspended: member.status !== 'suspended' })}>
-                {member.status === 'suspended' ? 'Reactivate' : 'Suspend'}
-              </button>
-              <button className="danger" onClick={() => remove(member)}>
-                Remove
-              </button>
-            </section>
+            {canManage && (
+              <section className="actions">
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    update(member, {
+                      role: member.role === 'client_owner' ? 'client_member' : 'client_owner'
+                    })
+                  }
+                >
+                  Change role
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => update(member, { suspended: member.status !== 'suspended' })}
+                >
+                  {member.status === 'suspended' ? 'Reactivate' : 'Suspend'}
+                </button>
+                <button disabled={busy} className="danger" onClick={() => remove(member)}>
+                  Remove
+                </button>
+              </section>
+            )}
           </div>
         ))}
       </div>

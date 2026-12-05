@@ -1,7 +1,7 @@
 'use client';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 type Doc = {
   id: string;
   filename: string;
@@ -33,6 +33,8 @@ export default function KnowledgeManager({
     [sourceName, setSourceName] = useState(''),
     [message, setMessage] = useState(''),
     [busy, setBusy] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const call = async (path: string, method: string, body?: BodyInit | object) => {
     const form = body instanceof FormData;
     const init: RequestInit = {
@@ -60,6 +62,7 @@ export default function KnowledgeManager({
       if (bot) form.set('chatbotId', bot);
       await call('documents', 'POST', form);
       setFile(null);
+      if (fileInput.current) fileInput.current.value = '';
       setMessage('Upload accepted and queued for processing.');
       await refresh();
     } catch (error) {
@@ -69,6 +72,8 @@ export default function KnowledgeManager({
     }
   }
   async function action(id: string, path: string, method = 'POST') {
+    if (method === 'DELETE' && !window.confirm('Delete this document and its indexed content?'))
+      return;
     try {
       await call(`documents/${id}${path ? `/${path}` : ''}`, method);
       setMessage(
@@ -139,6 +144,7 @@ export default function KnowledgeManager({
         <label>
           Document file
           <input
+            ref={fileInput}
             type="file"
             accept=".txt,.md,.markdown,.pdf,.docx,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
@@ -159,14 +165,21 @@ export default function KnowledgeManager({
         <button disabled={busy}>{busy ? 'Uploading…' : 'Upload and queue indexing'}</button>
       </form>
       <form className="split source-form" onSubmit={createSource}>
-        <input
-          value={sourceName}
-          onChange={(e) => setSourceName(e.target.value)}
-          placeholder="New knowledge source name"
-        />
+        <label>
+          New source name
+          <input
+            value={sourceName}
+            onChange={(e) => setSourceName(e.target.value)}
+            placeholder="New knowledge source name"
+          />
+        </label>
         <button>Create source</button>
       </form>
-      {message && <p className="notice">{message}</p>}
+      {message && (
+        <p className="notice" role="status">
+          {message}
+        </p>
+      )}
       <section className="panel">
         <h2>Knowledge sources</h2>
         {sources.length ? (
@@ -185,7 +198,7 @@ export default function KnowledgeManager({
                     Rename
                   </button>
                   <button className="danger" onClick={() => deleteSource(s)}>
-                    Delete
+                    Delete source
                   </button>
                 </section>
               </div>
@@ -196,18 +209,48 @@ export default function KnowledgeManager({
         )}
       </section>
       <section className="panel">
-        <h2>Documents</h2>
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search filename or status"
-        />
+        <header>
+          <h2>Documents</h2>
+          <button
+            className="secondary"
+            type="button"
+            disabled={refreshing}
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                await refresh();
+                setMessage('Document status refreshed.');
+              } catch {
+                setMessage('Could not refresh document status. Try again.');
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+          >
+            {refreshing ? 'Refreshing…' : 'Refresh status'}
+          </button>
+        </header>
+        <label>
+          Search documents
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search filename or status"
+          />
+        </label>
         {visible.length ? (
           <div className="table">
             {visible.map((d) => (
               <div key={d.id}>
                 <span>
                   <b>{d.filename}</b>
+                  {['queued', 'extracting', 'chunking', 'embedding'].includes(d.status) && (
+                    <progress
+                      aria-label={d.filename + ' processing progress'}
+                      max={100}
+                      value={d.progress}
+                    />
+                  )}
                   <small>
                     {d.status} · {d.progress}% · {(d.byte_size / 1024).toFixed(1)} KB{' '}
                     {d.error_message ? `· ${d.error_message}` : ''}
@@ -219,14 +262,18 @@ export default function KnowledgeManager({
                   )}
                   <button onClick={() => action(d.id, 'reindex')}>Re-index</button>
                   <button className="danger" onClick={() => action(d.id, '', 'DELETE')}>
-                    Delete
+                    Delete document
                   </button>
                 </section>
               </div>
             ))}
           </div>
         ) : (
-          <p>No matching documents.</p>
+          <p>
+            {documents.length
+              ? 'No documents match this search.'
+              : 'No documents yet. Upload a file above to start indexing.'}
+          </p>
         )}
       </section>
     </>

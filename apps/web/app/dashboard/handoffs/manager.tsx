@@ -65,32 +65,47 @@ export default function HandoffManager({
       <p className="eyebrow">CLIENT WORKSPACE</p>
       <h1>Human handoff</h1>
       <form className="botform" onSubmit={create}>
-        <select
-          required
-          value={conversationId}
-          onChange={(event) => setConversationId(event.target.value)}
-        >
-          <option value="">Choose conversation</option>
-          {conversations.map((conversation) => (
-            <option key={conversation.id} value={conversation.id}>
-              {conversation.chatbot_name} · {new Date(conversation.created_at).toLocaleString()}
-            </option>
-          ))}
-        </select>
-        <input
-          value={notes}
-          onChange={(event) => setNotes(event.target.value)}
-          placeholder="Internal handoff note"
-        />
+        <label>
+          Conversation
+          <select
+            required
+            value={conversationId}
+            onChange={(event) => setConversationId(event.target.value)}
+          >
+            <option value="">Choose conversation</option>
+            {conversations.map((conversation) => (
+              <option key={conversation.id} value={conversation.id}>
+                {conversation.chatbot_name} · {new Date(conversation.created_at).toLocaleString()}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Internal note
+          <input
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            placeholder="Internal handoff note"
+          />
+        </label>
         <button>Create handoff</button>
       </form>
-      <select value={filter} onChange={(event) => setFilter(event.target.value)}>
-        <option value="">All statuses</option>
-        <option value="open">Pending</option>
-        <option value="assigned">Assigned</option>
-        <option value="resolved">Resolved</option>
-      </select>
-      {error && <p className="error">{error}</p>}
+      <label>
+        Filter by status
+        <select value={filter} onChange={(event) => setFilter(event.target.value)}>
+          <option value="">All statuses</option>
+          <option value="open">Pending</option>
+          <option value="assigned">Assigned</option>
+          <option value="resolved">Resolved</option>
+          <option value="closed">Closed</option>
+        </select>
+      </label>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {!shown.length && <p className="panel">No handoffs match this status.</p>}
       <div className="table">
         {shown.map((item) => (
           <div key={item.id}>
@@ -101,52 +116,61 @@ export default function HandoffManager({
                   ? `Resolved ${new Date(item.resolved_at).toLocaleString()}`
                   : 'Open'}
               </small>
-              <textarea
-                defaultValue={item.internal_notes}
-                onBlur={(event) =>
-                  update(item, {
-                    status: item.status,
-                    assignedTo: item.assigned_to,
-                    notes: event.target.value
-                  })
-                }
-              />
+              <label>
+                Internal notes
+                <textarea
+                  defaultValue={item.internal_notes}
+                  onBlur={(event) =>
+                    update(item, {
+                      status: item.status,
+                      assignedTo: item.assigned_to,
+                      notes: event.target.value
+                    })
+                  }
+                />
+              </label>
             </span>
             <section className="actions">
-              <select
-                value={item.assigned_to ?? ''}
-                onChange={(event) =>
-                  update(item, {
-                    status: event.target.value ? 'assigned' : 'open',
-                    assignedTo: event.target.value || null,
-                    notes: item.internal_notes
-                  })
-                }
-              >
-                <option value="">Unassigned</option>
-                {members
-                  .filter((member) => member.status === 'active')
-                  .map((member) => (
-                    <option key={member.user_id} value={member.user_id}>
-                      {member.email}
-                    </option>
-                  ))}
-              </select>
-              <select
-                value={item.status}
-                onChange={(event) =>
-                  update(item, {
-                    status: event.target.value,
-                    assignedTo: item.assigned_to,
-                    notes: item.internal_notes
-                  })
-                }
-              >
-                <option value="open">Pending</option>
-                <option value="assigned">Assigned</option>
-                <option value="resolved">Resolve</option>
-                <option value="closed">Close</option>
-              </select>
+              <label>
+                Assigned member
+                <select
+                  value={item.assigned_to ?? ''}
+                  onChange={(event) =>
+                    update(item, {
+                      status: event.target.value ? 'assigned' : 'open',
+                      assignedTo: event.target.value || null,
+                      notes: item.internal_notes
+                    })
+                  }
+                >
+                  <option value="">Unassigned</option>
+                  {members
+                    .filter((member) => member.status === 'active')
+                    .map((member) => (
+                      <option key={member.user_id} value={member.user_id}>
+                        {member.email}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                Handoff status
+                <select
+                  value={item.status}
+                  onChange={(event) =>
+                    update(item, {
+                      status: event.target.value,
+                      assignedTo: item.assigned_to,
+                      notes: item.internal_notes
+                    })
+                  }
+                >
+                  <option value="open">Pending</option>
+                  <option value="assigned">Assigned</option>
+                  <option value="resolved">Resolve</option>
+                  <option value="closed">Close</option>
+                </select>
+              </label>
             </section>
           </div>
         ))}

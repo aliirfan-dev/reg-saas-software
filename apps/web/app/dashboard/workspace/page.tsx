@@ -38,9 +38,9 @@ export default async function Workspace() {
           <span>{data.chatbotCount ? 'Configured chatbots' : 'No chatbots configured'}</span>
         </article>
         <article>
-          <p>Knowledge sources</p>
+          <p>Documents</p>
           <strong>{data.documentCount}</strong>
-          <span>{data.documentCount ? 'Indexed documents' : 'No knowledge sources yet'}</span>
+          <span>{data.documentCount ? 'Uploaded documents' : 'No documents yet'}</span>
         </article>
         <article>
           <p>Team members</p>
@@ -50,10 +50,12 @@ export default async function Workspace() {
       </div>
       <section className="panel">
         <h2>Bot management</h2>
-        <p>
-          Chatbot and knowledge-base actions will appear when their tenant-secured APIs are
-          implemented. This workspace displays only recorded data.
-        </p>
+        <div className="actions">
+          <Link className="button" href="/dashboard/chatbots">
+            Manage chatbots
+          </Link>
+          <Link href="/dashboard/knowledge-base">Open knowledge base</Link>
+        </div>
       </section>
     </main>
   );
