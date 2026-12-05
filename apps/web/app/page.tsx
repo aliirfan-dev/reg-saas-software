@@ -1,9 +1,9 @@
 import Link from 'next/link';
-import { HeroVideo } from './optics/instrument';
+import { CaveScene } from './optics/instrument';
 import './optics/landing.css';
 
 export const metadata = {
-  title: 'RAG+ | Knowledge you can trace',
+  title: 'RAG+ | Chat with your knowledge',
   description:
     'Turn private documents into a searchable knowledge base and ask questions by text or voice.'
 };
@@ -16,7 +16,6 @@ function Signature() {
   );
 }
 export default function Page() {
-  const video = process.env.RAG_HERO_VIDEO_PATH;
   return (
     <main className="folio" id="top">
       <a className="skip-link" href="#product">
@@ -31,36 +30,33 @@ export default function Page() {
           <a href="#voice">Voice</a>
           <a href="#security">Security</a>
         </div>
-        <Link className="login-pill" href="/login">
-          Sign in ↗
-        </Link>
+        <span className="nav-account">
+          <Link className="login-pill" href="/login">
+            Sign in
+          </Link>
+          <Link className="acid-link" href="/register">
+            Get started ↗
+          </Link>
+        </span>
       </nav>
       <section className="folio-hero">
-        <div aria-hidden="true" className="folio-art" />
-        {video?.startsWith('/media/') && /\.(mp4|webm)$/.test(video) && (
-          <HeroVideo
-            sources={{
-              poster: '/optics/folio.webp',
-              ...(video.endsWith('.mp4') ? { mp4: video } : { webm: video })
-            }}
-          />
-        )}
+        <CaveScene />
         <div className="folio-copy">
-          <p className="type-label">Private knowledge workspace</p>
+          <p className="type-label">Document-grounded AI</p>
           <h1>
-            Knowledge
+            Your knowledge.
             <br />
-            you can <em>trace.</em>
+            <strong>In conversation.</strong>
           </h1>
           <p className="hero-deck">
-            Turn the documents you trust into answers you can verify. Ask by text or voice, then
-            follow the source.
+            Build a chatbot from your documents. Ask by text or voice, and follow each answer back
+            to its source.
           </p>
           <div className="folio-actions">
             <Link className="acid-link" href="/register">
               Create workspace <span>↗</span>
             </Link>
-            <a href="#product">See how it works ↓</a>
+            <a href="#product">Explore the platform ↓</a>
           </div>
         </div>
       </section>

@@ -12,6 +12,14 @@
 !packages/**/package.json
 !apps/**/*.ts
 !apps/web/next.config.mjs
+!apps/web/public/cave/chamber.mp4
+!apps/web/public/cave/chamber-small.mp4
+!apps/web/public/cave/chamber.webp
+!apps/web/public/cave/dragon.webp
+!apps/web/public/type/geist.woff2
+!apps/web/public/type/newsreader.woff2
+!apps/web/public/type/geist-OFL.txt
+!apps/web/public/type/newsreader-OFL.txt
 !apps/**/*.tsx
 !apps/**/*.css
 !apps/**/tsconfig.json

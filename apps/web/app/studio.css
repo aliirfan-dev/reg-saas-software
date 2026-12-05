@@ -16,14 +16,14 @@
   --sans: Geist, 'Segoe UI', sans-serif;
   --editorial: Newsreader, Georgia, serif;
   --mono: ui-monospace, Consolas, monospace;
-  --ink: #101110;
-  --panel: #191b19;
-  --surface-raised: #232622;
-  --line: #373a35;
-  --control-line: #555b51;
-  --text: #f2f2ea;
-  --muted: #b1b5ac;
-  --accent: #c0f364;
+  --ink: #080f0d;
+  --panel: #111b18;
+  --surface-raised: #1c2b25;
+  --line: #304039;
+  --control-line: #51685c;
+  --text: #f3f8f5;
+  --muted: #afc2b8;
+  --accent: #85f497;
   --g1: 0.5rem;
   --g2: 1rem;
   --g3: 1.5rem;
@@ -42,8 +42,8 @@ button,
   min-height: 44px;
   padding: 0.71rem 1.05rem;
   border-radius: 6px;
-  background: #eff2e7;
-  color: #181b14;
+  background: #deeee3;
+  color: #12241a;
   transition:
     background-color 0.15s,
     color 0.15s,
@@ -78,7 +78,7 @@ textarea,
 select,
 .auth input {
   border-color: var(--control-line);
-  background: #101210;
+  background: #0a1510;
   border-radius: 5px;
   font: 450 1rem/1.4 var(--sans);
   color: var(--text);
@@ -109,7 +109,7 @@ label,
   grid-template-columns: clamp(214px, 17vw, 256px) minmax(0, 1fr);
 }
 .workspace-nav {
-  background: #10120f;
+  background: #09130f;
   border-color: #30332d;
   padding: 0 12px 16px;
   scrollbar-width: thin;
@@ -145,7 +145,7 @@ label,
 .nav-body .workspace {
   padding: 0 12px;
   margin: 0 0 8px;
-  color: #a5ad9c;
+  color: #9eafa6;
 }
 .nav-body nav section {
   margin-top: 1.35rem;
@@ -156,7 +156,7 @@ label,
   gap: 12px;
   min-height: 39px;
   border: 1px solid transparent;
-  color: #bdc3b6;
+  color: #bed0c6;
   padding: 7px 11px;
   font-size: 0.96rem;
   font-weight: 460;
@@ -168,8 +168,8 @@ label,
   flex: none;
 }
 .nav-body a[aria-current='page'] {
-  background: #273022;
-  border: 1px solid #414d35;
+  background: #153b2c;
+  border: 1px solid #32664c;
   color: #f0f6e5;
 }
 .nav-body a[aria-current='page'] .glyph {
@@ -247,7 +247,7 @@ label,
   line-height: 1.5;
   margin: 0;
   max-width: 61ch;
-  color: #b7bcb0;
+  color: #b4c7bc;
 }
 .cover-intro {
   min-height: clamp(210px, 19vw, 300px);
@@ -256,7 +256,7 @@ label,
   border: 1px solid #3e4338;
   background:
     linear-gradient(90deg, #050604 10%, #050604cc 36%, transparent 77%),
-    url('/optics/folio.webp') 72% center/cover;
+    url('/cave/chamber.webp') 72% center/cover;
 }
 .cover-intro .intro-copy {
   max-width: 61%;
@@ -323,7 +323,7 @@ label,
   padding: var(--g3);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: #1c1e1a;
+  background: #14221b;
   color: var(--text);
   text-decoration: none;
 }
@@ -340,7 +340,7 @@ label,
 }
 .workspace-directory a:hover {
   border-color: #8a9a74;
-  background: #23281f;
+  background: #1a3024;
 }
 .panel,
 .table,
@@ -426,7 +426,7 @@ summary {
 }
 .success {
   border-left: 2px solid var(--accent);
-  background: #242c1e;
+  background: #173526;
 }
 .error[role='alert'] {
   background: #321f1b;
@@ -466,10 +466,10 @@ summary {
   grid-column: 2;
   grid-row: 1/4;
   margin: 0;
-  background: #20251b;
+  background: #10261e;
   min-height: 100%;
   padding: 1.2rem;
-  border: 1px solid #414936;
+  border: 1px solid #335442;
 }
 .voice-module legend {
   font-weight: 600;
@@ -479,7 +479,7 @@ summary {
   margin: 0.2rem 0;
 }
 .voice-module button {
-  background: #d7e1c9;
+  background: #cbe4d5;
 }
 .voice-module label {
   font-weight: 450;
@@ -487,10 +487,10 @@ summary {
 .auth {
   background:
     linear-gradient(90deg, #080908e8, #08090880),
-    url('/optics/folio.webp') center/cover;
+    url('/cave/chamber.webp') center/cover;
 }
 .auth form {
-  background: #151714;
+  background: #0c1a14;
   border: 1px solid #555b50;
   box-shadow: 0 24px 100px #0009;
 }
@@ -630,7 +630,7 @@ summary {
 }
 .money-ledger th {
   white-space: nowrap;
-  background: #20221f;
+  background: #15241c;
 }
 .money-ledger td small {
   display: block;
@@ -643,7 +643,7 @@ summary {
   width: fit-content;
   border-radius: 99px;
   padding: 0.23rem 0.55rem;
-  background: #31372c;
+  background: #2d4436;
   color: #e1e7d8;
   font-weight: 540;
   font-size: 0.82rem;
@@ -656,7 +656,7 @@ summary {
   gap: 1rem;
 }
 .client-list .list-head {
-  background: #20221f;
+  background: #15241c;
 }
 .client-list em {
   font-style: normal;
@@ -712,7 +712,7 @@ summary {
   .cover-intro {
     background-image:
       linear-gradient(90deg, #080a07 4%, #080a07e8 40%, #080a0766 75%, #080a0722),
-      url('/optics/folio.webp');
+      url('/cave/chamber.webp');
   }
   .money-ledger {
     min-width: 0;
@@ -754,4 +754,127 @@ summary {
   .page form.actions label {
     flex: 1 1 9rem;
   }
+}
+
+body {
+  background: var(--ink);
+  color: var(--text);
+}
+.workspace-nav {
+  border-right-color: var(--line);
+}
+.nav-body a[aria-current='page'] {
+  box-shadow: inset 3px 0 #85f497;
+  border-radius: 0 8px 8px 0;
+}
+.console-bar {
+  background: #0d1712;
+}
+.access-label {
+  border: 1px solid #355444;
+  border-radius: 2rem;
+  background: #13251b;
+  color: #bde4c9;
+}
+.page-intro:not(.cover-intro) {
+  border-bottom-color: #304039;
+  padding-top: 0.5rem;
+}
+.section-label {
+  color: #b3d3c0;
+}
+.section-label .glyph {
+  box-sizing: content-box;
+  padding: 7px;
+  background: #142e20;
+  border: 1px solid #31513d;
+  border-radius: 8px;
+}
+.cover-intro {
+  background-position:
+    center,
+    center 58%;
+  box-shadow: inset 0 -30px 55px #06100b66;
+}
+.grid article {
+  background: linear-gradient(145deg, #17271e, #0f1a15);
+}
+.grid strong {
+  color: #e7f6ec;
+}
+.workspace-directory a {
+  border-radius: 12px;
+}
+.workspace-directory a:hover {
+  box-shadow: inset 0 0 0 1px #5b8d6d;
+}
+.page .panel > h2:first-child,
+.page .botform > h2:first-child {
+  margin-top: 0;
+}
+.upload-module {
+  border: 1px dashed #477856;
+  background: linear-gradient(110deg, #162c1e, #101b15);
+}
+.composer textarea {
+  background: #09130f;
+}
+.voice-module.stack {
+  border-radius: 12px;
+}
+.voice-module legend {
+  padding-inline: 0.45rem;
+}
+.conversation-detail .message {
+  border-inline-start: 2px solid #507562;
+  padding-inline-start: 1.2rem;
+}
+.conversation-detail .message.assistant {
+  border-color: var(--accent);
+}
+.money-ledger th,
+.list-head,
+.table-head {
+  color: #bad1c2;
+}
+.money-ledger td {
+  font-variant-numeric: tabular-nums;
+}
+.audit-filter,
+.connection-form {
+  background: linear-gradient(140deg, #15251c, var(--panel) 65%);
+}
+.shell details[open] {
+  border-color: #62836c;
+}
+.shell :focus-visible,
+.folio :focus-visible,
+.auth :focus-visible {
+  outline: 2px solid #a9ffbc;
+  outline-offset: 3px;
+}
+.auth {
+  background-position:
+    center,
+    62% 58%;
+}
+.auth form {
+  border-radius: 18px;
+  border-color: #62816c;
+  background: #0c1914f5;
+}
+.auth form > button {
+  border-radius: 2rem;
+}
+@media (min-width: 900px) {
+  .auth {
+    justify-items: start;
+    padding-inline: clamp(4rem, 12vw, 15rem);
+  }
+  .auth form {
+    width: min(440px, 100%);
+  }
+}
+.skeleton {
+  background: linear-gradient(100deg, #15261c, #243e2d, #15261c);
 }
