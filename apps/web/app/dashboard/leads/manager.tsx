@@ -1,4 +1,5 @@
 'use client';
+import { PageIntro } from '../page-intro';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 
 import { useState } from 'react';
@@ -51,8 +52,12 @@ export default function LeadsManager({
   );
   return (
     <main className="page">
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>Leads</h1>
+      <PageIntro
+        title="Leads"
+        description="Review contacts who gave consent and keep track of follow-up."
+        section="Inbox"
+        icon="leads"
+      />
       <label>
         Search leads
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search leads" />

@@ -1,3 +1,4 @@
+import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
@@ -29,8 +30,12 @@ export default async function Workspace() {
       <Link className="back" href="/dashboard">
         ← Overview
       </Link>
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>Workspace</h1>
+      <PageIntro
+        title="Workspace"
+        description="Manage the people, assistants and documents in your workspace."
+        section="Directory"
+        icon="workspace"
+      />
       <div className="grid">
         <article>
           <p>Chatbots</p>

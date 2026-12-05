@@ -1,3 +1,5 @@
+import { Glyph } from './glyph';
+import { PageIntro } from './page-intro';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
@@ -28,12 +30,17 @@ export default async function Dashboard() {
       : null;
   return (
     <main className="content">
-      <header>
-        <div>
-          <p className="eyebrow">{admin ? 'SUPER ADMIN' : 'CLIENT DASHBOARD'}</p>
-          <h1>Overview</h1>
-        </div>
-      </header>
+      <PageIntro
+        title={admin ? 'Platform overview' : 'Workspace overview'}
+        description={
+          admin
+            ? 'Review client accounts, platform activity and billing.'
+            : 'A view of your chatbots, indexed knowledge and conversations.'
+        }
+        section={admin ? 'Administration' : 'Workspace'}
+        icon="overview"
+        cover
+      />
       <div className="grid">
         <article>
           <p>{admin ? 'Clients' : 'Chatbots'}</p>
@@ -62,25 +69,29 @@ export default async function Dashboard() {
             : 'Overview totals are unavailable. Reload to try again.'}
         </p>
       )}
-      <section className="panel">
-        <h2>{admin ? 'Client management' : 'Workspace tools'}</h2>
-        <div className="actions">
-          {admin ? (
-            <>
-              <Link className="button" href="/dashboard/clients">
-                View clients
-              </Link>
-              <Link href="/dashboard/audit">Review audit log</Link>
-            </>
-          ) : (
-            <>
-              <Link className="button" href="/dashboard/workspace">
-                Open workspace
-              </Link>
-              <Link href="/dashboard/playground">Open playground</Link>
-            </>
-          )}
-        </div>
+      <section className="workspace-directory">
+        <h2>{admin ? 'Platform management' : 'Workspace tools'}</h2>
+        {(admin
+          ? [
+              ['clients', 'Clients', 'Tenant accounts, memberships and usage'],
+              ['admin/billing', 'Manual billing', 'Plans, subscriptions and payments'],
+              ['audit', 'Audit history', 'Administrative changes and events']
+            ]
+          : [
+              ['workspace', 'Workspace', 'Assistants, documents and collaborators'],
+              ['knowledge-base', 'Knowledge base', 'Upload and index source material'],
+              ['playground', 'Playground', 'Test answers against your sources']
+            ]
+        ).map(([path, title, detail]) => (
+          <Link href={'/dashboard/' + path} key={path}>
+            <Glyph name={path?.split('/').pop() ?? 'workspace'} />
+            <span>
+              <strong>{title}</strong>
+              <small>{detail}</small>
+            </span>
+            <b aria-hidden="true">↗</b>
+          </Link>
+        ))}
       </section>
     </main>
   );

@@ -1,3 +1,4 @@
+import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import BotManager from './manager';
@@ -27,8 +28,12 @@ export default async function Chatbots() {
   if (!r.ok) return <main className="state">Unable to load chatbots.</main>;
   return (
     <main className="page">
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>Chatbots</h1>
+      <PageIntro
+        title="Chatbots"
+        description="Configure assistants and manage where their widgets can appear."
+        section="Studio"
+        icon="chatbots"
+      />
       <BotManager
         tenantId={tenantId}
         initialBots={(await r.json()) as Bot[]}

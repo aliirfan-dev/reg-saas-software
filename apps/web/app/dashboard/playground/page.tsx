@@ -1,3 +1,4 @@
+import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Playground from './playground';
@@ -17,8 +18,12 @@ export default async function PlaygroundPage() {
   if (!bots.ok) return <main className="state">Unable to load chatbots.</main>;
   return (
     <main className="page">
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>RAG playground</h1>
+      <PageIntro
+        title="RAG playground"
+        description="Test an assistant against its indexed knowledge, by text or voice."
+        section="Studio"
+        icon="playground"
+      />
       <Playground tenantId={tenantId} bots={(await bots.json()) as never[]} />
     </main>
   );

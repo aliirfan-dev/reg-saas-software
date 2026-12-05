@@ -1,4 +1,5 @@
 import './styles.css';
+import './studio.css';
 export default function Layout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">

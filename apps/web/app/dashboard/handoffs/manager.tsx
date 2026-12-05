@@ -1,4 +1,5 @@
 'use client';
+import { PageIntro } from '../page-intro';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 
 import { useState } from 'react';
@@ -62,8 +63,12 @@ export default function HandoffManager({
   const shown = items.filter((item) => !filter || item.status === filter);
   return (
     <main className="page">
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>Human handoff</h1>
+      <PageIntro
+        title="Human handoff"
+        description="Route conversations to a team member and track them through resolution."
+        section="Inbox"
+        icon="handoffs"
+      />
       <form className="botform" onSubmit={create}>
         <label>
           Conversation

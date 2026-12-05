@@ -1,3 +1,4 @@
+import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
@@ -34,9 +35,13 @@ export default async function Audit({ searchParams }: { searchParams: Promise<Fi
       <Link href="/dashboard" className="back">
         ← Overview
       </Link>
-      <p className="eyebrow">SUPER ADMIN</p>
-      <h1>Audit history</h1>
-      <form className="stack">
+      <PageIntro
+        title="Audit history"
+        description="Inspect administrative actions by tenant, event and date."
+        section="Administration"
+        icon="audit"
+      />
+      <form className="audit-filter stack">
         <div className="split">
           <label>
             Tenant ID

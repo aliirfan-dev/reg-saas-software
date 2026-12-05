@@ -1,3 +1,4 @@
+import { PageIntro } from '../../page-intro';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
@@ -31,8 +32,12 @@ export default async function Tenant({ params }: { params: Promise<{ id: string 
       <Link href="/dashboard/clients" className="back">
         ← Clients
       </Link>
-      <p className="eyebrow">TENANT DETAIL</p>
-      <h1>{t.name}</h1>
+      <PageIntro
+        title={t.name}
+        description="Review this account’s status, usage and members."
+        section="Client account"
+        icon="clients"
+      />
       <p className="sub">
         {t.slug} · {t.status.replace('_', ' ')}
       </p>

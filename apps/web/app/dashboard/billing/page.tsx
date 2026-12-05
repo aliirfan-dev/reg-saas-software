@@ -1,3 +1,4 @@
+import { PageIntro } from '../page-intro';
 import Link from 'next/link';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -74,8 +75,12 @@ export default async function Billing({
   const billing = (await response.json()) as Billing;
   return (
     <main className="page">
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>Billing</h1>
+      <PageIntro
+        title="Billing"
+        description="Review your subscription, invoice balances and recorded payments."
+        section="Account"
+        icon="billing"
+      />
       <section className="panel">
         {billing.notices.map((n) => (
           <p key={n.kind + n.target_id}>
@@ -121,32 +126,50 @@ export default async function Billing({
         {billing.invoices.length === 0 ? (
           <p>No invoices are recorded.</p>
         ) : (
-          <div className="table">
-            {billing.invoices.map((invoice) => (
-              <div key={invoice.id}>
-                <span>
-                  <b>
-                    {invoice.amount_cents} minor units (
-                    {invoice.currency ?? 'legacy currency unrecorded'})
-                  </b>
-                  <small>
-                    Outstanding {invoice.outstanding_cents} · credits {invoice.credit_cents}
-                  </small>
-                  <a
-                    download={'invoice-' + invoice.id + '.json'}
-                    href={'/api/tenants/' + tenantId + '/billing/invoices/' + invoice.id}
-                  >
-                    Download invoice
-                  </a>
-                  <small>
-                    {invoice.due_at
-                      ? `Due ${new Date(invoice.due_at).toLocaleDateString()}`
-                      : 'No due date'}
-                  </small>
-                </span>
-                <small>{invoice.overdue ? 'Payment overdue' : invoice.status}</small>
-              </div>
-            ))}
+          <div className="ledger-scroll" role="region" aria-label="Invoice history" tabIndex={0}>
+            <table className="money-ledger">
+              <thead>
+                <tr>
+                  <th scope="col">Invoice amount</th>
+                  <th scope="col">Balance</th>
+                  <th scope="col">Due date</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Record</th>
+                </tr>
+              </thead>
+              <tbody>
+                {billing.invoices.map((invoice) => (
+                  <tr key={invoice.id}>
+                    <td data-label="Invoice amount">
+                      <strong>{invoice.amount_cents} minor units</strong>
+                      <small>{invoice.currency ?? 'Legacy currency unrecorded'}</small>
+                    </td>
+                    <td data-label="Balance">
+                      {invoice.outstanding_cents}
+                      <small>Credits {invoice.credit_cents}</small>
+                    </td>
+                    <td data-label="Due date">
+                      {invoice.due_at
+                        ? new Date(invoice.due_at).toLocaleDateString()
+                        : 'No due date'}
+                    </td>
+                    <td data-label="Status">
+                      <span className="status-tag">
+                        {invoice.overdue ? 'Payment overdue' : invoice.status}
+                      </span>
+                    </td>
+                    <td data-label="Record">
+                      <a
+                        download={'invoice-' + invoice.id + '.json'}
+                        href={'/api/tenants/' + tenantId + '/billing/invoices/' + invoice.id}
+                      >
+                        Download invoice
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

@@ -1,3 +1,4 @@
+import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
@@ -47,8 +48,12 @@ export default async function Conversations({
   }
   return (
     <main className="page">
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>Conversations</h1>
+      <PageIntro
+        title="Conversations"
+        description="Search message history and review an exchange in context."
+        section="Inbox"
+        icon="conversations"
+      />
       <form className="botform" action="/dashboard/conversations">
         <label>
           Search messages

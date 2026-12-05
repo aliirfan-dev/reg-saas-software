@@ -30,6 +30,20 @@ export default async function DashboardLayout({ children }: { children: React.Re
         owner={identity.memberships[0]?.role === 'client_owner'}
       />
       <div id="workspace-content" tabIndex={-1}>
+        <div className="console-bar">
+          <span>
+            RAG+ <b>/</b> {identity.isSuperAdmin ? 'Platform console' : 'Workspace console'}
+          </span>
+          <span className="access-label">
+            {identity.isSuperAdmin
+              ? 'Super Admin'
+              : identity.memberships[0]?.role === 'client_owner'
+                ? 'Workspace owner'
+                : identity.memberships.length
+                  ? 'Workspace member'
+                  : 'Account'}
+          </span>
+        </div>
         {children}
       </div>
     </div>

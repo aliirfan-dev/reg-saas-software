@@ -1,3 +1,4 @@
+import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import ProviderManager from './provider-manager';
@@ -24,8 +25,12 @@ export default async function ProvidersPage() {
   if (!providers.ok) return <main className="state">Unable to load provider settings.</main>;
   return (
     <main className="page">
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>AI providers</h1>
+      <PageIntro
+        title="AI providers"
+        description="Connect the models that generate answers and index your documents."
+        section="Configuration"
+        icon="providers"
+      />
       <ProviderManager tenantId={tenantId} initial={(await providers.json()) as never[]} />
     </main>
   );

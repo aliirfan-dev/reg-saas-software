@@ -1,3 +1,4 @@
+import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import KnowledgeManager from './knowledge-manager';
@@ -20,8 +21,12 @@ export default async function KnowledgeBasePage() {
     return <main className="state">Unable to load knowledge base.</main>;
   return (
     <main className="page">
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>Knowledge base</h1>
+      <PageIntro
+        title="Knowledge base"
+        description="Organize source material and follow documents from upload to indexing."
+        section="Library"
+        icon="knowledge-base"
+      />
       <KnowledgeManager
         tenantId={tenantId}
         documents={(await docs.json()) as never[]}

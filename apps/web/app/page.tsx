@@ -1,134 +1,192 @@
 import Link from 'next/link';
-import { Instrument } from './optics/instrument';
+import { HeroVideo } from './optics/instrument';
 import './optics/landing.css';
 
 export const metadata = {
-  title: 'RAG+ | Answers grounded in your knowledge',
+  title: 'RAG+ | Knowledge you can trace',
   description:
-    'Build a private AI workspace for your documents, grounded answers and voice conversations.'
+    'Turn private documents into a searchable knowledge base and ask questions by text or voice.'
 };
-
-const chapters = [
-  {
-    id: 'sources',
-    title: 'Give your documents a voice.',
-    text: 'Bring PDFs, Word documents, Markdown and text into a private knowledge base. Follow each source from upload through indexing.'
-  },
-  {
-    id: 'retrieval',
-    title: 'Follow the answer back.',
-    text: 'Ask a question. Your chatbot retrieves relevant passages and returns source references so your team can check the answer in context.'
-  },
-  {
-    id: 'voice',
-    title: 'Ask it out loud.',
-    text: 'Dictate a question and listen to the answer in a supported browser. Text and citations stay in the conversation for review.'
-  }
-];
-
-export default function Page() {
+function Signature() {
   return (
-    <main className="launch" id="top">
-      <a className="launch-skip" href="#product">
+    <span className="signature">
+      <i aria-hidden="true" />
+      RAG<span>+</span>
+    </span>
+  );
+}
+export default function Page() {
+  const video = process.env.RAG_HERO_VIDEO_PATH;
+  return (
+    <main className="folio" id="top">
+      <a className="skip-link" href="#product">
         Skip to product
       </a>
-      <nav className="launch-nav" aria-label="Main navigation">
-        <a className="wordmark" href="#top" aria-label="RAG+ home">
-          RAG<span>+</span>
+      <nav className="folio-nav" aria-label="Main navigation">
+        <a href="#top" aria-label="RAG+ home">
+          <Signature />
         </a>
-        <div className="chapter-links">
+        <div>
           <a href="#product">Product</a>
           <a href="#voice">Voice</a>
           <a href="#security">Security</a>
         </div>
-        <Link className="login-link" href="/login">
-          Sign in <span aria-hidden="true">↗</span>
+        <Link className="login-pill" href="/login">
+          Sign in ↗
         </Link>
       </nav>
-      <div className="instrument-story">
-        <Instrument />
-        <section className="intro">
-          <div className="scope">
-            <span /> Knowledge intelligence
-          </div>
+      <section className="folio-hero">
+        <div aria-hidden="true" className="folio-art" />
+        {video?.startsWith('/media/') && /\.(mp4|webm)$/.test(video) && (
+          <HeroVideo
+            sources={{
+              poster: '/optics/folio.webp',
+              ...(video.endsWith('.mp4') ? { mp4: video } : { webm: video })
+            }}
+          />
+        )}
+        <div className="folio-copy">
+          <p className="type-label">Private knowledge workspace</p>
           <h1>
-            Knowledge,
+            Knowledge
             <br />
-            <em>in focus.</em>
+            you can <em>trace.</em>
           </h1>
-          <p>
-            Turn your private documents into AI conversations. Ask by text or voice, and trace each
-            answer to its source.
+          <p className="hero-deck">
+            Turn the documents you trust into answers you can verify. Ask by text or voice, then
+            follow the source.
           </p>
-          <div className="launch-actions">
-            <Link className="launch-cta" href="/register">
-              Create workspace <span aria-hidden="true">↗</span>
+          <div className="folio-actions">
+            <Link className="acid-link" href="/register">
+              Create workspace <span>↗</span>
             </Link>
-            <a className="explore" href="#product">
-              Explore the system <span aria-hidden="true">↓</span>
-            </a>
+            <a href="#product">See how it works ↓</a>
           </div>
-        </section>
-        <div className="chapter-list" id="product">
-          {chapters.map((chapter, index) => (
-            <section id={chapter.id} key={chapter.id} className="optical-chapter">
-              <p className="scope">
-                <span />
-                {['Source ingestion', 'Context retrieval', 'Voice interaction'][index]}
-              </p>
-              <h2>{chapter.title}</h2>
-              <p>{chapter.text}</p>
-            </section>
-          ))}
         </div>
-      </div>
-      <section className="trust-panel" id="security">
-        <p className="scope">
-          <span /> Workspace security
-        </p>
-        <h2>
-          Your knowledge stays
-          <br />
-          in your hands.
-        </h2>
-        <dl>
-          <div>
-            <dt>Tenant isolation</dt>
-            <dd>
-              Workspace and chatbot boundaries restrict which documents a conversation can retrieve.
-            </dd>
-          </div>
-          <div>
-            <dt>Provider control</dt>
-            <dd>
-              Configure chat and embedding providers independently. Credentials are encrypted on the
-              server.
-            </dd>
-          </div>
-          <div>
-            <dt>Team access</dt>
-            <dd>Invite colleagues and manage the roles that govern access to your workspace.</dd>
-          </div>
+      </section>
+      <nav className="chapter-index" aria-label="Product chapters">
+        <a href="#product">
+          Source library <span>↘</span>
+        </a>
+        <a href="#retrieval">
+          Retrieval <span>↘</span>
+        </a>
+        <a href="#voice">
+          Voice <span>↘</span>
+        </a>
+      </nav>
+      <section className="print-spread" id="product">
+        <div>
+          <p className="type-label">Source library</p>
+          <h2>
+            Start with
+            <br />
+            <em>your material.</em>
+          </h2>
+          <p>
+            Upload documents to a private workspace. Follow extraction, chunking and indexing before
+            a source becomes available to your chatbot.
+          </p>
+        </div>
+        <dl className="format-ledger">
+          {[
+            ['PDF', 'Reports and manuals'],
+            ['DOCX', 'Working documents'],
+            ['MD', 'Technical notes'],
+            ['TXT', 'Plain text']
+          ].map(([format, label]) => (
+            <div key={format}>
+              <dt>{format}</dt>
+              <dd>{label}</dd>
+            </div>
+          ))}
         </dl>
       </section>
-      <section className="launch-end">
-        <div>
-          <h2>
-            Bring your knowledge
-            <br />
-            into focus.
-          </h2>
-          <p>Manage your plan, usage and invoices inside your workspace.</p>
+      <section className="retrieve-spread" id="retrieval">
+        <div className="source-study" aria-hidden="true">
+          <div />
+          <div />
+          <div>
+            <i />
+            <i />
+            <b />
+            <b />
+            <i />
+          </div>
         </div>
-        <Link className="launch-cta" href="/register">
-          Create workspace <span aria-hidden="true">↗</span>
-        </Link>
+        <div>
+          <p className="type-label">Retrieval & citations</p>
+          <h2>
+            Behind every answer,
+            <br />
+            <em>a source.</em>
+          </h2>
+          <p>
+            Your question selects relevant passages from indexed documents. Open the source
+            references alongside the answer to review its context.
+          </p>
+        </div>
       </section>
-      <footer className="launch-foot">
-        <a className="wordmark" href="#top">
-          RAG<span>+</span>
-        </a>
-        <a href="#top">Back to top ↑</a>
+      <section className="voice-spread" id="voice">
+        <div>
+          <p className="type-label">Voice playground</p>
+          <h2>
+            Ask <em>out loud.</em>
+          </h2>
+          <p>
+            Dictate on a supported device, review your question, and listen to the response. The
+            answer and citations remain on screen.
+          </p>
+        </div>
+        <div className="sound-engraving" aria-hidden="true">
+          {Array.from({ length: 73 }, (_, i) => (
+            <i
+              key={i}
+              style={{
+                height:
+                  Math.round(
+                    8 +
+                      80 *
+                        Math.abs(Math.cos(i * 0.34) * Math.sin(i * 1.31)) *
+                        Math.sin((i * Math.PI) / 72) ** 0.7
+                  ) + '%'
+              }}
+            />
+          ))}
+        </div>
+      </section>
+      <section id="security" className="access-spread">
+        <div>
+          <p className="type-label">Workspace security</p>
+          <h2>Private by design.</h2>
+        </div>
+        <dl>
+          {[
+            ['Tenant isolation', 'Retrieval stays within the workspace and chatbot boundaries.'],
+            [
+              'Provider control',
+              'Choose chat and embedding providers separately. Credentials stay encrypted on the server.'
+            ],
+            ['Team permissions', 'Invite colleagues and control access through workspace roles.']
+          ].map(([t, d]) => (
+            <div key={t}>
+              <dt>{t}</dt>
+              <dd>{d}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+      <footer className="folio-footer">
+        <h2>
+          Open your <em>workspace.</em>
+        </h2>
+        <Link className="acid-link" href="/register">
+          Get started ↗
+        </Link>
+        <div>
+          <Signature />
+          <a href="#top">Back to top ↑</a>
+        </div>
       </footer>
     </main>
   );

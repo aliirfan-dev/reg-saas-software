@@ -1,3 +1,4 @@
+import { PageIntro } from '../../page-intro';
 import Link from 'next/link';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -143,7 +144,12 @@ export default async function Billing({
   return (
     <main className="page">
       <Link href="/dashboard">← Overview</Link>
-      <h1>Manual billing</h1>
+      <PageIntro
+        title="Manual billing"
+        description="Manage plan terms, client subscriptions and manual payment records."
+        section="Administration"
+        icon="billing"
+      />
       <Link href="/dashboard/clients">
         Choose a client for subscriptions, invoices and payments
       </Link>

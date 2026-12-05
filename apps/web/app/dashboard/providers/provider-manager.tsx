@@ -115,7 +115,8 @@ export default function ProviderManager({
   }
   return (
     <>
-      <form className="stack" onSubmit={save}>
+      <form className="connection-form stack" onSubmit={save}>
+        <h2>{editing ? 'Edit connection' : 'Configure a connection'}</h2>
         <div className="split">
           <label>
             Capability

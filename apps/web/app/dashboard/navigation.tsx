@@ -1,4 +1,5 @@
 'use client';
+import { Glyph } from './glyph';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useRef, useState } from 'react';
@@ -27,6 +28,7 @@ export default function Navigation({
     >
       <div className="nav-heading">
         <Link href="/dashboard" className="brand" aria-label="RAG+ overview">
+          <i className="brand-blade" aria-hidden="true" />
           RAG<span>+</span>
         </Link>
         <button
@@ -57,6 +59,7 @@ export default function Navigation({
                     }
                   }}
                 >
+                  <Glyph name={href.split('/').pop() ?? 'overview'} />
                   {label}
                 </Link>
               ))}
@@ -64,7 +67,10 @@ export default function Navigation({
           ))}
         </nav>
         <form action="/api/auth/logout" method="post">
-          <button className="signout">Sign out</button>
+          <button className="signout">
+            <Glyph name="logout" />
+            Sign out
+          </button>
         </form>
       </div>
     </aside>

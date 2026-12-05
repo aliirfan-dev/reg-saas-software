@@ -1,3 +1,4 @@
+import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
@@ -25,8 +26,12 @@ export default async function Clients({ searchParams }: { searchParams: Promise<
       <Link href="/dashboard" className="back">
         ← Overview
       </Link>
-      <p className="eyebrow">SUPER ADMIN</p>
-      <h1>Clients</h1>
+      <PageIntro
+        title="Clients"
+        description="Find a tenant and open its usage, membership and billing records."
+        section="Administration"
+        icon="clients"
+      />
       <form className="actions">
         <label>
           Search by name or slug
@@ -57,14 +62,19 @@ export default async function Clients({ searchParams }: { searchParams: Promise<
       {tenants.length === 0 ? (
         <section className="panel">No tenants on this page match these filters.</section>
       ) : (
-        <div className="table">
+        <div className="table client-list">
+          <div className="list-head" aria-hidden="true">
+            <strong>Tenant</strong>
+            <strong>Status</strong>
+            <strong>Account</strong>
+          </div>
           {tenants.map((t) => (
             <Link href={`/dashboard/clients/${t.id}`} key={t.id}>
               <span>
                 {t.name}
                 <small>{t.slug}</small>
               </span>
-              <b>{t.status.replace('_', ' ')}</b>
+              <b className="status-tag">{t.status.replace('_', ' ')}</b>
               <em>View →</em>
             </Link>
           ))}

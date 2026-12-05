@@ -97,7 +97,7 @@ export default function Playground({ tenantId, bots }: { tenantId: string; bots:
   }
   return (
     <>
-      <form className="stack" onSubmit={ask}>
+      <form className="composer stack" onSubmit={ask}>
         <label>
           Chatbot
           <select
@@ -132,7 +132,7 @@ export default function Playground({ tenantId, bots }: { tenantId: string; bots:
             placeholder="Ask a question grounded in your indexed documents"
           />
         </label>
-        <fieldset className="stack">
+        <fieldset className="voice-module stack">
           <legend>Voice</legend>
           <small>
             {voice?.canRecord

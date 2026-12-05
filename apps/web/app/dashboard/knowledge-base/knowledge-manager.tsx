@@ -140,7 +140,8 @@ export default function KnowledgeManager({
   );
   return (
     <>
-      <form className="stack" onSubmit={upload}>
+      <form className="upload-module stack" onSubmit={upload}>
+        <h2>Upload a document</h2>
         <label>
           Document file
           <input

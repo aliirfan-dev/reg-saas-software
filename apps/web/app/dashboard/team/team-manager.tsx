@@ -1,4 +1,5 @@
 'use client';
+import { PageIntro } from '../page-intro';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 
 import { useState } from 'react';
@@ -82,8 +83,12 @@ export default function TeamManager({
   }
   return (
     <main className="page">
-      <p className="eyebrow">CLIENT WORKSPACE</p>
-      <h1>Team</h1>
+      <PageIntro
+        title="Team"
+        description="Invite collaborators and manage their workspace permissions."
+        section="Directory"
+        icon="team"
+      />
       {canManage && (
         <form className="botform" onSubmit={invite}>
           <label>
