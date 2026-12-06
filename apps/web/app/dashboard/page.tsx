@@ -29,7 +29,7 @@ export default async function Dashboard() {
         }).then((r) => (r.ok ? r.json() : null))
       : null;
   return (
-    <main className="content">
+    <main className="content overview-layout">
       <PageIntro
         title={admin ? 'Platform overview' : 'Workspace overview'}
         description={
@@ -41,7 +41,7 @@ export default async function Dashboard() {
         icon="overview"
         cover
       />
-      <div className="grid">
+      <div className="grid overview-metrics">
         <article>
           <p>{admin ? 'Clients' : 'Chatbots'}</p>
           <strong>{admin ? (data?.tenantCount ?? '—') : (workspace?.chatbotCount ?? '—')}</strong>

@@ -67,7 +67,7 @@ export default async function Conversations({
           <p>Public widget conversations appear here after a visitor sends a message.</p>
         </section>
       ) : (
-        <div className="table">
+        <div className="table conversation-index">
           {conversations.map((item) => (
             <Link
               key={item.id}

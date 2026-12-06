@@ -44,19 +44,19 @@ export default function Page() {
         <div className="folio-copy">
           <p className="type-label">Document-grounded AI</p>
           <h1>
-            Your knowledge.
+            Your sources.
             <br />
-            <strong>In conversation.</strong>
+            <strong>Cited answers.</strong>
           </h1>
           <p className="hero-deck">
-            Build a chatbot from your documents. Ask by text or voice, and follow each answer back
-            to its source.
+            Give your team a chatbot built on your documents. Ask by text or voice, then check the
+            passages cited in the answer.
           </p>
           <div className="folio-actions">
             <Link className="acid-link" href="/register">
               Create workspace <span>↗</span>
             </Link>
-            <a href="#product">Explore the platform ↓</a>
+            <a href="#product">See how it works ↓</a>
           </div>
         </div>
       </section>

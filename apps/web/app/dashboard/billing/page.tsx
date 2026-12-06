@@ -74,7 +74,7 @@ export default async function Billing({
   if (!response.ok) return <main className="state">Unable to load billing records.</main>;
   const billing = (await response.json()) as Billing;
   return (
-    <main className="page">
+    <main className="page account-ledger">
       <PageIntro
         title="Billing"
         description="Review your subscription, invoice balances and recorded payments."

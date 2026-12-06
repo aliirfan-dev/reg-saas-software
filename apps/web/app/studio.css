@@ -254,9 +254,7 @@ label,
   padding: clamp(1.4rem, 3vw, 3.2rem);
   border-radius: var(--radius);
   border: 1px solid #3e4338;
-  background:
-    linear-gradient(90deg, #050604 10%, #050604cc 36%, transparent 77%),
-    url('/cave/chamber.webp') 72% center/cover;
+  background: var(--panel);
 }
 .cover-intro .intro-copy {
   max-width: 61%;
@@ -485,9 +483,7 @@ summary {
   font-weight: 450;
 }
 .auth {
-  background:
-    linear-gradient(90deg, #080908e8, #08090880),
-    url('/cave/chamber.webp') center/cover;
+  background: var(--panel);
 }
 .auth form {
   background: #0c1a14;
@@ -710,9 +706,7 @@ summary {
 }
 @media (max-width: 600px) {
   .cover-intro {
-    background-image:
-      linear-gradient(90deg, #080a07 4%, #080a07e8 40%, #080a0766 75%, #080a0722),
-      url('/cave/chamber.webp');
+    background: var(--panel);
   }
   .money-ledger {
     min-width: 0;

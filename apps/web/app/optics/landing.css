@@ -404,7 +404,7 @@
   z-index: 1;
 }
 .cave-halo {
-  width: 27%;
+  width: 30%;
   aspect-ratio: 1;
   left: 68.5%;
   bottom: 26%;
@@ -416,10 +416,10 @@
   box-shadow: inset 0 2px 6px #87ff9833;
 }
 .cave-dragon {
-  width: 35%;
+  width: 39%;
   height: auto;
   left: 68.5%;
-  bottom: 24.3%;
+  bottom: 23.9%;
   transform: translateX(-50%);
   transform-origin: 50% 91%;
   filter: drop-shadow(0 7px 6px #05140980);
@@ -430,12 +430,14 @@
   align-items: center;
   gap: 0.45em 0.6em;
   border: 1px solid #a7ffbc57;
-  background: linear-gradient(145deg, #153c30f5, #08251fe8);
+  background: linear-gradient(135deg, #42514ded, #172622ed 45%, #101b19f2);
   border-radius: 0.9em;
   padding: 0.9em 1.05em;
-  box-shadow: 0 12px 22px #0005;
+  box-shadow:
+    inset 0 1px #effffb6b,
+    0 18px 30px #0007;
   color: white;
-  font-size: clamp(0.68rem, 0.95vw, 0.93rem);
+  font-size: clamp(0.82rem, 1.03vw, 1.12rem);
   line-height: 1.25;
   font-weight: 530;
 }
@@ -445,12 +447,12 @@
   height: 1.25em;
 }
 .source-card {
-  left: 49%;
+  left: 49.5%;
   top: 33%;
   transform: rotate(-7deg);
 }
 .speech-card {
-  left: 80%;
+  left: 82%;
   top: 41%;
   transform: rotate(6deg);
 }
@@ -656,5 +658,79 @@
   .cave-frame video,
   .scene-toggle {
     display: none;
+  }
+}
+
+@media (min-width: 951px) {
+  .folio-hero {
+    min-height: clamp(700px, 56.25vw, 1060px);
+  }
+  .folio-copy {
+    margin-top: 5.2rem;
+  }
+  .folio-copy .hero-deck {
+    font-size: clamp(1.1rem, 1.5vw, 1.55rem);
+    max-width: 37ch;
+  }
+  .cave-card {
+    padding: 1.15em 1.3em;
+    min-width: 10.5em;
+  }
+  .source-card {
+    transform: perspective(640px) rotateY(17deg) rotateZ(7deg);
+  }
+  .speech-card {
+    transform: perspective(640px) rotateY(-17deg) rotateZ(-6deg);
+  }
+}
+.folio-copy h1 {
+  letter-spacing: -0.06em;
+}
+.folio-copy h1 strong {
+  color: #a9f785;
+}
+.folio-nav .signature {
+  font-size: 1.95rem;
+}
+@media (max-width: 600px) {
+  .folio-copy h1 {
+    font-size: clamp(2.3rem, 10.45vw, 3.5rem);
+  }
+  .cave-card {
+    font-size: 0.64rem;
+  }
+  .cave-scene {
+    margin-top: 0;
+  }
+  .folio-hero {
+    background: linear-gradient(145deg, #0a1913, #06100c);
+  }
+}
+
+.cave-frame::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  left: 68.5%;
+  top: 76%;
+  width: 33%;
+  aspect-ratio: 1.5;
+  background: url('/cave/dragon.webp') center/contain no-repeat;
+  transform-origin: center top;
+  transform: translateX(-50%) scaleY(0.3) rotateX(180deg) translateY(-100%);
+  opacity: 0.14;
+  filter: blur(3px);
+  mask-image: linear-gradient(to top, #000, transparent 64%);
+}
+@media (max-width: 950px) {
+  .folio-hero {
+    background:
+      linear-gradient(90deg, #06100ef5, #06100edd),
+      url('/cave/chamber.webp') center top/auto 75% no-repeat,
+      #06100e;
+  }
+  .cave-scene {
+    mask-image: linear-gradient(180deg, transparent, #000 10%);
   }
 }

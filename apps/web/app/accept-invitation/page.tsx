@@ -1,4 +1,5 @@
 'use client';
+import { AccessFrame } from '../access-frame';
 import { tenantFetch } from '../../lib/tenant-fetch';
 
 import { useActionToken } from '../../lib/use-action-token';
@@ -39,7 +40,7 @@ function InvitationForm() {
     }
   }
   return (
-    <main className="auth">
+    <AccessFrame flow="invitation">
       <form onSubmit={submit}>
         <p className="eyebrow">WORKSPACE INVITATION</p>
         <h1>Join your team</h1>
@@ -66,6 +67,6 @@ function InvitationForm() {
         {message && <p role="status">{message}</p>}
         <Link href="/login">Back to sign in</Link>
       </form>
-    </main>
+    </AccessFrame>
   );
 }

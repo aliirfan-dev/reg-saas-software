@@ -1,4 +1,5 @@
 'use client';
+import { AccessFrame } from '../access-frame';
 import Link from 'next/link';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -35,7 +36,7 @@ export default function Login() {
     }
   }
   return (
-    <main className="auth">
+    <AccessFrame flow="login">
       <form onSubmit={signIn}>
         <p className="eyebrow">RAG+</p>
         <h1>Sign in</h1>
@@ -68,6 +69,6 @@ export default function Login() {
         <Link href="/reset-password">Forgot password?</Link>
         <Link href="/register">Create a workspace</Link>
       </form>
-    </main>
+    </AccessFrame>
   );
 }

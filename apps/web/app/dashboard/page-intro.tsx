@@ -13,7 +13,7 @@ export function PageIntro({
   cover?: boolean;
 }) {
   return (
-    <header className={'page-intro' + (cover ? ' cover-intro' : '')}>
+    <header data-area={icon} className={'page-intro' + (cover ? ' cover-intro' : '')}>
       <div className="intro-copy">
         <div className="section-label">
           <Glyph name={icon} />

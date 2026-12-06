@@ -20,7 +20,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
     memberships: { role: string }[];
   };
   return (
-    <div className="shell">
+    <div className="shell" data-console={identity.isSuperAdmin ? 'platform' : 'client'}>
       <a href="#workspace-content" className="skip-link">
         Skip to content
       </a>

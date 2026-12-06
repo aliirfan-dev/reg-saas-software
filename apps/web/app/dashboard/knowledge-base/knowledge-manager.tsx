@@ -140,42 +140,46 @@ export default function KnowledgeManager({
   );
   return (
     <>
-      <form className="upload-module stack" onSubmit={upload}>
-        <h2>Upload a document</h2>
-        <label>
-          Document file
-          <input
-            ref={fileInput}
-            type="file"
-            accept=".txt,.md,.markdown,.pdf,.docx,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            required
-          />
-        </label>
-        <label>
-          Assign to chatbot
-          <select value={bot} onChange={(e) => setBot(e.target.value)}>
-            <option value="">Shared tenant knowledge</option>
-            {bots.map((b) => (
-              <option value={b.id} key={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button disabled={busy}>{busy ? 'Uploading…' : 'Upload and queue indexing'}</button>
-      </form>
-      <form className="split source-form" onSubmit={createSource}>
-        <label>
-          New source name
-          <input
-            value={sourceName}
-            onChange={(e) => setSourceName(e.target.value)}
-            placeholder="New knowledge source name"
-          />
-        </label>
-        <button>Create source</button>
-      </form>
+      <div className="library-intake">
+        {' '}
+        <form className="upload-module stack" onSubmit={upload}>
+          <h2>Upload a document</h2>
+          <label>
+            Document file
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".txt,.md,.markdown,.pdf,.docx,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              required
+            />
+          </label>
+          <label>
+            Assign to chatbot
+            <select value={bot} onChange={(e) => setBot(e.target.value)}>
+              <option value="">Shared tenant knowledge</option>
+              {bots.map((b) => (
+                <option value={b.id} key={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button disabled={busy}>{busy ? 'Uploading…' : 'Upload and queue indexing'}</button>
+        </form>
+        <form className="split source-form" onSubmit={createSource}>
+          <h2>Group sources</h2>
+          <label>
+            New source name
+            <input
+              value={sourceName}
+              onChange={(e) => setSourceName(e.target.value)}
+              placeholder="New knowledge source name"
+            />
+          </label>
+          <button>Create source</button>
+        </form>
+      </div>
       {message && (
         <p className="notice" role="status">
           {message}

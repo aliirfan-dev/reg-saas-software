@@ -1,4 +1,5 @@
 'use client';
+import { AccessFrame } from '../access-frame';
 import { useActionToken } from '../../lib/use-action-token';
 import Link from 'next/link';
 import { Suspense, useState } from 'react';
@@ -42,7 +43,7 @@ function ResetPasswordForm() {
     }
   }
   return (
-    <main className="auth">
+    <AccessFrame flow="reset">
       <form onSubmit={submit}>
         <p className="eyebrow">ACCOUNT SECURITY</p>
         <h1>{token ? 'Set a new password' : 'Reset password'}</h1>
@@ -78,6 +79,6 @@ function ResetPasswordForm() {
         {message && <p role="status">{message}</p>}
         <Link href="/login">Back to sign in</Link>
       </form>
-    </main>
+    </AccessFrame>
   );
 }

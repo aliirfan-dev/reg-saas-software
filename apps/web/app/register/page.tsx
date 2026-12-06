@@ -1,4 +1,5 @@
 'use client';
+import { AccessFrame } from '../access-frame';
 import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
@@ -36,7 +37,7 @@ export default function Register() {
     setBusy(false);
   }
   return (
-    <main className="auth">
+    <AccessFrame flow="register">
       <form method="post" onSubmit={submit}>
         <h1>Create your workspace</h1>
         <label>
@@ -62,6 +63,6 @@ export default function Register() {
         <button disabled={!ready || busy}>{busy ? 'Creating workspace…' : 'Create account'}</button>
         <Link href="/login">Sign in</Link>
       </form>
-    </main>
+    </AccessFrame>
   );
 }
