@@ -23,10 +23,14 @@ export function AccessFrame({
           <i className="brand-blade" aria-hidden="true" />
           RAG+
         </Link>
-        <div className="seal-engraving" aria-hidden="true" />
+        <div
+          className="access-scene"
+          style={{ backgroundImage: `url(/chambers/${flow}.webp)` }}
+          aria-hidden="true"
+        />
         <div className="access-caption">
           <p>
-            {heading} <em>{emphasis}</em>
+            {heading} <strong>{emphasis}</strong>
           </p>
           <span>{detail}</span>
         </div>

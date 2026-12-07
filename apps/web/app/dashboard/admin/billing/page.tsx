@@ -149,6 +149,7 @@ export default async function Billing({
         description="Manage plan terms, client subscriptions and manual payment records."
         section="Administration"
         icon="billing"
+        scene="subscriptions"
       />
       <Link href="/dashboard/clients">
         Choose a client for subscriptions, invoices and payments

@@ -77,7 +77,7 @@ export default function Page() {
           <h2>
             Start with
             <br />
-            <em>your material.</em>
+            <strong>your material.</strong>
           </h2>
           <p>
             Upload documents to a private workspace. Follow extraction, chunking and indexing before
@@ -99,23 +99,13 @@ export default function Page() {
         </dl>
       </section>
       <section className="retrieve-spread" id="retrieval">
-        <div className="source-study" aria-hidden="true">
-          <div />
-          <div />
-          <div>
-            <i />
-            <i />
-            <b />
-            <b />
-            <i />
-          </div>
-        </div>
+        <div className="retrieval-optic" aria-hidden="true" />
         <div>
           <p className="type-label">Retrieval & citations</p>
           <h2>
             Behind every answer,
             <br />
-            <em>a source.</em>
+            <strong>a source.</strong>
           </h2>
           <p>
             Your question selects relevant passages from indexed documents. Open the source
@@ -127,29 +117,14 @@ export default function Page() {
         <div>
           <p className="type-label">Voice playground</p>
           <h2>
-            Ask <em>out loud.</em>
+            Ask <strong>out loud.</strong>
           </h2>
           <p>
             Dictate on a supported device, review your question, and listen to the response. The
             answer and citations remain on screen.
           </p>
         </div>
-        <div className="sound-engraving" aria-hidden="true">
-          {Array.from({ length: 73 }, (_, i) => (
-            <i
-              key={i}
-              style={{
-                height:
-                  Math.round(
-                    8 +
-                      80 *
-                        Math.abs(Math.cos(i * 0.34) * Math.sin(i * 1.31)) *
-                        Math.sin((i * Math.PI) / 72) ** 0.7
-                  ) + '%'
-              }}
-            />
-          ))}
-        </div>
+        <div className="voice-optic" aria-hidden="true" />
       </section>
       <section id="security" className="access-spread">
         <div>
@@ -174,7 +149,7 @@ export default function Page() {
       </section>
       <footer className="folio-footer">
         <h2>
-          Open your <em>workspace.</em>
+          Open your <strong>workspace.</strong>
         </h2>
         <Link className="acid-link" href="/register">
           Get started ↗

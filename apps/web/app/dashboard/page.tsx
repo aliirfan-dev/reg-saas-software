@@ -39,6 +39,7 @@ export default async function Dashboard() {
         }
         section={admin ? 'Administration' : 'Workspace'}
         icon="overview"
+        scene={admin ? 'infrastructure' : 'overview'}
         cover
       />
       <div className="grid overview-metrics">

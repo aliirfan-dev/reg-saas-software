@@ -5,16 +5,8 @@
   font-weight: 100 900;
   font-display: swap;
 }
-@font-face {
-  font-family: Newsreader;
-  src: url('/type/newsreader.woff2') format('woff2');
-  font-weight: 400;
-  font-style: italic;
-  font-display: swap;
-}
 :root {
   --sans: Geist, 'Segoe UI', sans-serif;
-  --editorial: Newsreader, Georgia, serif;
   --mono: ui-monospace, Consolas, monospace;
   --ink: #080f0d;
   --panel: #111b18;

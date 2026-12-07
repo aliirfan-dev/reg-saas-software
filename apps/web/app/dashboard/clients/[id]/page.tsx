@@ -37,6 +37,7 @@ export default async function Tenant({ params }: { params: Promise<{ id: string 
         description="Review this account’s status, usage and members."
         section="Client account"
         icon="clients"
+        scene="tenant"
       />
       <p className="sub">
         {t.slug} · {t.status.replace('_', ' ')}
