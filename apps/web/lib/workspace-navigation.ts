@@ -11,7 +11,8 @@ export function workspaceNavigation(
     groups[0]!.links.push(
       ['Clients', '/dashboard/clients'],
       ['Platform billing', '/dashboard/admin/billing'],
-      ['Audit log', '/dashboard/audit']
+      ['Audit log', '/dashboard/audit'],
+      ['Product knowledge', '/dashboard/product-knowledge']
     );
   if (member) {
     groups.push(
@@ -22,6 +23,7 @@ export function workspaceNavigation(
           ['Chatbots', '/dashboard/chatbots'],
           ['Knowledge base', '/dashboard/knowledge-base'],
           ['Playground', '/dashboard/playground'],
+          ...(!admin ? [['Product knowledge', '/dashboard/product-knowledge'] as const] : []),
           ...(admin || owner ? [['AI providers', '/dashboard/providers'] as const] : [])
         ]
       },
@@ -31,6 +33,7 @@ export function workspaceNavigation(
           ['Conversations', '/dashboard/conversations'],
           ['Leads', '/dashboard/leads'],
           ['Handoffs', '/dashboard/handoffs'],
+          ['Support', '/dashboard/support'],
           ['Team', '/dashboard/team'],
           ['Billing', '/dashboard/billing']
         ]

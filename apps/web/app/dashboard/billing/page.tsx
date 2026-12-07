@@ -1,3 +1,4 @@
+import PlanComparison from './plan-comparison';
 import { PageIntro } from '../page-intro';
 import Link from 'next/link';
 import { cookies } from 'next/headers';
@@ -193,6 +194,7 @@ export default async function Billing({
         {page > 1 && <Link href={'?page=' + (page - 1)}>Previous page</Link>}{' '}
         {billing.hasNext && <Link href={'?page=' + (page + 1)}>Next page</Link>}
       </nav>
+      <PlanComparison tenant={tenantId} currency={billing.subscription?.currency ?? null} />
     </main>
   );
 }

@@ -57,6 +57,502 @@ live('HTTP security integration', () => {
       });
   });
   afterAll(async () => db.close());
+  it('returns the permanent workspace reference and setup evidence only to an authorized session', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const headers = { cookie: 'session=' + session!.token };
+    const path = '/v1/tenants/' + tenant + '/workspace';
+    expect((await handler(request(path))).status).toBe(401);
+    expect(
+      (await handler(request('/v1/tenants/' + other + '/workspace', { headers }))).status
+    ).toBe(403);
+    const result = await handler(request(path, { headers }));
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({
+      customerId: 'CUS-' + tenant.toUpperCase(),
+      onboarding: { chatbot: true, allowedWebsite: true },
+      name: 'HTTP'
+    });
+    expect(
+      (await handler(request(path, { headers: { cookie: 'session=CUS-' + tenant.toUpperCase() } })))
+        .status
+    ).toBe(401);
+  });
+  it('persists isolated support cases, records replies once and gates staff transitions', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const base = '/v1/tenants/' + tenant + '/support-tickets';
+    const headers = {
+      cookie: 'session=' + session!.token + '; csrf=ticket',
+      'x-csrf-token': 'ticket',
+      'x-forwarded-for': crypto.randomUUID()
+    };
+    const send = (path: string, input: unknown) =>
+      handler(request(path, { headers, method: 'POST', body: JSON.stringify(input) }));
+    const input = {
+      requestId: crypto.randomUUID(),
+      subject: 'Indexing help',
+      description: 'Please review my indexing status',
+      category: 'technical'
+    };
+    expect((await handler(request(base))).status).toBe(401);
+    expect(
+      (
+        await handler(
+          request(base, {
+            method: 'POST',
+            headers: { cookie: headers.cookie },
+            body: JSON.stringify(input)
+          })
+        )
+      ).status
+    ).toBe(403);
+    expect((await send(base, { ...input, subject: '' })).status).toBe(400);
+    const results = await Promise.all([send(base, input), send(base, input)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 201]);
+    const id = (await results[0]!.json()).id,
+      detail = base + '/' + id;
+    expect((await send(base, { ...input, subject: 'Changed' })).status).toBe(409);
+    expect(
+      (await handler(request('/v1/tenants/' + other + '/support-tickets/' + id, { headers })))
+        .status
+    ).toBe(403);
+    await db.withTenantScope({ tenantId: other, userId: owner }, async (c) =>
+      expect((await c.query('SELECT id FROM support_tickets WHERE id=$1', [id])).rows).toHaveLength(
+        0
+      )
+    );
+    const triage = { priority: 'high', department: 'engineering', assignment: 'take', revision: 0 };
+    expect((await send(detail + '/triage', triage)).status).toBe(403);
+    expect((await send(detail + '/feedback', { rating: 4, comment: '' })).status).toBe(409);
+    const adminEmail = crypto.randomUUID() + '@example.invalid',
+      pwd = crypto.randomUUID();
+    await db.query(
+      "INSERT INTO users(email,password_hash,status,is_super_admin) VALUES($1,$2,'active',true)",
+      [adminEmail, await hashPassword(pwd)]
+    );
+    const staff = await new AuthenticationService(db).login(adminEmail, pwd);
+    const route = () =>
+      handler(
+        request(detail + '/triage', {
+          method: 'POST',
+          headers: { ...headers, cookie: 'session=' + staff!.token + '; csrf=ticket' },
+          body: JSON.stringify(triage)
+        })
+      );
+    expect((await Promise.all([route(), route()])).map((r) => r.status).sort()).toEqual([200, 409]);
+    const update = {
+      requestId: crypto.randomUUID(),
+      message: 'Please escalate',
+      expectedStatus: 'open',
+      status: 'escalated'
+    };
+    expect((await send(detail, { ...update, status: 'resolved' })).status).toBe(403);
+    expect((await send(detail, update)).status).toBe(201);
+    expect((await send(detail, update)).status).toBe(200);
+    expect(
+      (await send(detail, { ...update, requestId: crypto.randomUUID(), status: 'closed' })).status
+    ).toBe(409);
+    const saved = await (await handler(request(detail, { headers }))).json();
+    expect(saved.ticket.status).toBe('escalated');
+    expect(saved.updates).toHaveLength(1);
+    expect(saved.updates[0]).toMatchObject({ message: 'Please escalate', actor_kind: 'customer' });
+    expect(
+      (
+        await send(detail, {
+          ...update,
+          requestId: crypto.randomUUID(),
+          expectedStatus: 'escalated',
+          status: 'closed'
+        })
+      ).status
+    ).toBe(201);
+    expect(
+      (await send(detail, { ...update, requestId: crypto.randomUUID(), expectedStatus: 'closed' }))
+        .status
+    ).toBe(409);
+    const feedback = { rating: 5, comment: 'Resolved' };
+    expect((await send(detail + '/feedback', feedback)).status).toBe(201);
+    expect((await send(detail + '/feedback', feedback)).status).toBe(200);
+    expect((await send(detail + '/feedback', { ...feedback, rating: 1 })).status).toBe(409);
+    const view = await (await handler(request(detail, { headers }))).json();
+    expect(view.feedback).toHaveLength(1);
+    expect(view.ticket.priority).toBe('high');
+  });
+  it('requires scoped agent credentials and fresh owner consent for each external account read', async () => {
+    const auth = new AuthenticationService(db);
+    const session = await auth.login('http-owner@example.invalid', 'HTTP secure password');
+    const adminId = crypto.randomUUID(),
+      email = adminId + '@example.invalid',
+      password = crypto.randomUUID();
+    await db.query(
+      "INSERT INTO users(id,email,password_hash,status,is_super_admin) VALUES($1,$2,$3,'active',true)",
+      [adminId, email, await hashPassword(password)]
+    );
+    const admin = await auth.login(email, password);
+    const manage = (who: string, op: string, v: unknown) =>
+      handler(
+        request('/v1/tenants/' + tenant + '/support-access/' + op, {
+          method: 'POST',
+          headers: { cookie: 'session=' + who + '; csrf=test', 'x-csrf-token': 'test' },
+          body: JSON.stringify(v)
+        })
+      );
+    const create = { name: 'Account support', scope: 'account:read' };
+    expect((await manage(session!.token, 'agents', create)).status).toBe(403);
+    const make = async () => {
+      const r = await manage(admin!.token, 'agents', create);
+      expect(r.status).toBe(201);
+      return r.json();
+    };
+    const agent = await make(),
+      alt = await make();
+    const grant = async () => {
+      const r = await manage(session!.token, 'grant', {
+        agentId: agent.id,
+        purpose: 'account:read',
+        consent: true
+      });
+      expect(r.status).toBe(201);
+      return r.json();
+    };
+    expect(
+      (
+        await manage(session!.token, 'grant', {
+          agentId: agent.id,
+          purpose: 'account:read',
+          consent: false
+        })
+      ).status
+    ).toBe(400);
+    const read = (key: string, verificationToken: string, id = tenant) =>
+      handler(
+        request('/v1/agents/customers/CUS-' + id + '/account', {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + key, 'x-forwarded-for': adminId },
+          body: JSON.stringify({ verificationToken })
+        })
+      );
+    const first = await grant();
+    expect((await read(alt.credential, first.verificationToken)).status).toBe(403);
+    expect((await read(agent.credential, first.verificationToken, other)).status).toBe(403);
+    const pair = await Promise.all([
+      read(agent.credential, first.verificationToken),
+      read(agent.credential, first.verificationToken)
+    ]);
+    expect(pair.map((r) => r.status).sort()).toEqual([200, 403]);
+    expect(await pair.find((r) => r.ok)!.json()).toMatchObject({
+      customerId: 'CUS-' + tenant.toUpperCase()
+    });
+    const second = await grant();
+    expect((await manage(session!.token, 'revoke-grant', { grantId: second.grantId })).status).toBe(
+      200
+    );
+    expect((await read(agent.credential, second.verificationToken)).status).toBe(403);
+    const third = await grant();
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query(
+        "INSERT INTO support_grants(tenant_id,agent_id,granted_by,purpose,token_hash,expires_at) VALUES(app_tenant_id(),$1,$2,'account:read',$3,now()-interval '1 second')",
+        [agent.id, owner, hashToken('x'.repeat(43))]
+      )
+    );
+    expect((await read(agent.credential, 'x'.repeat(43))).status).toBe(403);
+    expect((await manage(admin!.token, 'revoke-agent', { agentId: agent.id })).status).toBe(200);
+    expect((await read(agent.credential, third.verificationToken)).status).toBe(403);
+  });
+  it.each(['code', 'link'] as const)(
+    'verifies the signed-in registered email once using %s and rejects an expired challenge',
+    async (mode) => {
+      const auth = new AuthenticationService(db),
+        email = crypto.randomUUID() + '@example.invalid';
+      const session = await auth.register(email, crypto.randomUUID(), 'Verification test');
+      const principal = await auth.principal(session!.token),
+        workspace = [...principal!.memberships.keys()][0]!;
+      const scope = { userId: principal!.userId, tenantId: workspace };
+      const send = (op: string, v: unknown, id = workspace) =>
+        handler(
+          request('/v1/tenants/' + id + '/email-verification/' + op, {
+            method: 'POST',
+            headers: {
+              cookie: 'session=' + session!.token + '; csrf=proof',
+              'x-csrf-token': 'proof'
+            },
+            body: JSON.stringify(v)
+          })
+        );
+      async function issue() {
+        const response = await send('request', {});
+        expect(await response.json()).toEqual({ status: 'sent' });
+        const msg = mail.outbox.at(-1)!;
+        expect(msg.to).toBe(email);
+        return mode === 'code'
+          ? { code: msg.text.match(/\n(\d{6})\n/)![1] }
+          : { link: msg.text.match(/#verifyEmail=([A-Za-z0-9_-]{43})/)![1] };
+      }
+      const expired = await issue();
+      await db.withTenantScope(scope, (c) =>
+        c.query(
+          "UPDATE workspace_email_verification SET expires_at=now()-interval '1 second' WHERE user_id=app_user_id()"
+        )
+      );
+      expect((await send('confirm', expired)).status).toBe(400);
+      const current = await issue();
+      expect((await send('confirm', current, other)).status).toBe(403);
+      const tries = await Promise.all([send('confirm', current), send('confirm', current)]);
+      expect(tries.map((r) => r.status).sort()).toEqual([200, 400]);
+      const row = await db.withTenantScope(scope, (c) =>
+        c.query(
+          'SELECT otp_hash,link_hash,verified_at FROM workspace_email_verification WHERE user_id=app_user_id()'
+        )
+      );
+      expect(row.rows[0]).toMatchObject({ otp_hash: null, link_hash: null });
+      expect(row.rows[0]!.verified_at).toBeTruthy();
+    }
+  );
+  it('compares only eligible published terms in the requested currency and interval', async () => {
+    const email = crypto.randomUUID() + '@example.invalid',
+      password = crypto.randomUUID();
+    await db.query(
+      "INSERT INTO users(email,password_hash,status,is_super_admin) VALUES($1,$2,'active',true)",
+      [email, await hashPassword(password)]
+    );
+    const auth = new AuthenticationService(db),
+      admin = await auth.login(email, password),
+      session = await auth.login('http-owner@example.invalid', 'HTTP secure password');
+    const headers = { cookie: 'session=' + admin!.token + '; csrf=plans', 'x-csrf-token': 'plans' };
+    const priced = async (price: number, count: number) => {
+      const r = await handler(
+        request('/v1/admin/plans', {
+          headers,
+          method: 'POST',
+          body: JSON.stringify({
+            name: crypto.randomUUID(),
+            billingInterval: 'yearly',
+            currency: 'ISK',
+            amountCents: price,
+            limits: { chatbots: count }
+          })
+        })
+      );
+      expect(r.status).toBe(201);
+      return r.json();
+    };
+    await priced(100, 0);
+    const economical = await priced(150, 2);
+    await priced(500, 5);
+    const compare = (args: string, id = tenant) =>
+      handler(
+        request('/v1/tenants/' + id + '/plan-comparison?interval=yearly&currency=ISK' + args, {
+          headers: { cookie: 'session=' + session!.token }
+        })
+      );
+    const match = await (await compare('')).json();
+    expect(match.recommendation.id).toBe(economical.id);
+    expect(Number(match.measured.chatbots)).toBeGreaterThan(0);
+    expect((await (await compare('&chatbots=15')).json()).decision).toBe('no_match');
+    expect((await compare('&tokens=-1')).status).toBe(400);
+    expect((await compare('', other)).status).toBe(403);
+  });
+  it('reports persisted bot diagnostics without exposing credentials or another tenant', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const get = (workspace: string, bot: string) =>
+      handler(
+        request('/v1/tenants/' + workspace + '/chatbots/' + bot + '/diagnostics', {
+          headers: { cookie: 'session=' + session!.token }
+        })
+      );
+    const r = await get(tenant, publicBot);
+    expect(r.status).toBe(200);
+    const data = await r.json();
+    expect(data.chatbot.name).toBe('Public HTTP Bot');
+    expect(data.documents.total).toBeGreaterThanOrEqual(0);
+    expect(data.usage).toHaveProperty('last_answer_at');
+    expect((await get(tenant, crypto.randomUUID())).status).toBe(404);
+    expect((await get(other, publicBot)).status).toBe(403);
+  });
+  it('rejects conflicting profile edits and keeps contact details out of external account summaries', async () => {
+    const auth = new AuthenticationService(db),
+      session = await auth.register(
+        crypto.randomUUID() + '@example.invalid',
+        crypto.randomUUID(),
+        'Business profile'
+      );
+    const tenantId = [...(await auth.principal(session!.token))!.memberships.keys()][0]!;
+    const headers = {
+      cookie: 'session=' + session!.token + '; csrf=customer',
+      'x-csrf-token': 'customer'
+    };
+    const edit = (data: unknown, id = tenantId) =>
+      handler(
+        request('/v1/tenants/' + id + '/customer-profile', {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify(data)
+        })
+      );
+    const profile = {
+      businessName: 'Customer company',
+      timeZone: 'Asia/Karachi',
+      countryCode: 'PK',
+      contactPhone: '+923001234567',
+      industry: null,
+      revision: 0
+    };
+    expect((await edit(profile, tenant)).status).toBe(403);
+    expect((await edit({ ...profile, timeZone: 'Unknown/Zone' })).status).toBe(400);
+    expect((await Promise.all([edit(profile), edit(profile)])).map((r) => r.status).sort()).toEqual(
+      [200, 409]
+    );
+    const next = await edit({ ...profile, businessName: 'Revised business name', revision: 1 });
+    expect((await next.json()).revision).toBe(2);
+    const account = await handler(request('/v1/tenants/' + tenantId + '/workspace', { headers }));
+    expect(await account.text()).not.toContain(profile.contactPhone);
+  });
+  it('attributes an explicitly consented referral exactly once without revealing customer identities', async () => {
+    const auth = new AuthenticationService(db);
+    const account = async () => {
+      const session = await auth.register(
+        crypto.randomUUID() + '@example.invalid',
+        crypto.randomUUID(),
+        'Referral workspace'
+      );
+      const tenantId = [...(await auth.principal(session!.token))!.memberships.keys()][0]!;
+      return (op: string, value?: unknown) =>
+        handler(
+          request('/v1/tenants/' + tenantId + '/referrals/' + op, {
+            method: value ? 'POST' : 'GET',
+            headers: { cookie: 'session=' + session!.token + '; csrf=ref', 'x-csrf-token': 'ref' },
+            ...(value ? { body: JSON.stringify(value) } : {})
+          })
+        );
+    };
+    const first = await account(),
+      second = await account(),
+      third = await account();
+    const { code } = await (await first('issue', {})).json();
+    expect(await (await first('issue', {})).json()).toEqual({ code });
+    expect((await first('claim', { code, consent: true })).status).toBe(400);
+    expect((await second('claim', { code, consent: false })).status).toBe(400);
+    const claim = () => second('claim', { code, consent: true });
+    expect((await Promise.all([claim(), claim()])).map((r) => r.status)).toEqual([200, 200]);
+    expect(await (await first('summary')).json()).toEqual({ code, attributed: false, referred: 1 });
+    const another = await (await third('issue', {})).json();
+    expect((await second('claim', { code: another.code, consent: true })).status).toBe(409);
+  });
+  it('publishes versioned knowledge without leaking drafts, stale policies or customer account access', async () => {
+    const auth = new AuthenticationService(db),
+      email = crypto.randomUUID() + '@example.invalid',
+      password = crypto.randomUUID(),
+      slug = crypto.randomUUID();
+    await db.query('INSERT INTO users(email,password_hash,is_super_admin) VALUES($1,$2,true)', [
+      email,
+      await hashPassword(password)
+    ]);
+    const admin = await auth.login(email, password),
+      client = await auth.login('http-owner@example.invalid', 'HTTP secure password');
+    const post = (path: string, body: unknown, token = admin!.token) =>
+      handler(
+        request(path, {
+          method: 'POST',
+          headers: { cookie: 'session=' + token + '; csrf=article', 'x-csrf-token': 'article' },
+          body: JSON.stringify(body)
+        })
+      );
+    const write = (revision: number, state: string, token = admin!.token) =>
+      post(
+        '/v1/admin/product-knowledge',
+        {
+          slug,
+          revision,
+          state,
+          category: 'guide',
+          title: 'Source guide',
+          body: 'Revision ' + revision
+        },
+        token
+      );
+    const publishRead = () =>
+      handler(
+        request('/v1/product-knowledge?slug=' + slug, {
+          headers: { cookie: 'session=' + client!.token }
+        })
+      );
+    expect((await write(0, 'draft', client!.token)).status).toBe(403);
+    expect((await write(0, 'draft')).status).toBe(201);
+    expect((await publishRead()).status).toBe(404);
+    expect(
+      (await Promise.all([write(1, 'published'), write(1, 'published')]))
+        .map((r) => r.status)
+        .sort()
+    ).toEqual([201, 409]);
+    expect((await write(2, 'draft')).status).toBe(201);
+    expect((await (await publishRead()).json()).revision).toBe(2);
+    const provision = await post('/v1/tenants/' + tenant + '/support-access/agents', {
+      name: 'Knowledge agent',
+      scope: 'knowledge:read'
+    });
+    expect(provision.status).toBe(201);
+    const agent = await provision.json(),
+      read = (id = tenant) =>
+        handler(
+          request('/v1/agents/tenants/' + id + '/product-knowledge?slug=' + slug, {
+            headers: { authorization: 'Bearer ' + agent.credential }
+          })
+        );
+    expect((await (await read()).json()).body).toBe('Revision 1');
+    expect((await read(other)).status).toBe(403);
+    expect(
+      (
+        await post(
+          '/v1/tenants/' + tenant + '/support-access/grant',
+          { agentId: agent.id, purpose: 'account:read', consent: true },
+          client!.token
+        )
+      ).status
+    ).toBe(404);
+    expect((await write(3, 'withdrawn')).status).toBe(201);
+    expect((await read()).status).toBe(404);
+  });
+  it('uses separate 30-day windows for workspace health and never imports another tenant’s receipts', async () => {
+    const auth = new AuthenticationService(db),
+      session = await auth.register(
+        crypto.randomUUID() + '@example.invalid',
+        crypto.randomUUID(),
+        'Activity report'
+      );
+    const principal = (await auth.principal(session!.token))!,
+      tenantId = [...principal.memberships.keys()][0]!;
+    const insert = (id: string, days: number) =>
+      db.withTenantScope({ tenantId: id, userId: principal.userId }, (c) =>
+        c.query(
+          "INSERT INTO usage_records(tenant_id,kind,outcome,provider,model,input_tokens,output_tokens,created_at) VALUES(app_tenant_id(),'chat','succeeded','fixture','fixture',3,4,now()-$1::integer*interval '1 day')",
+          [days]
+        )
+      );
+    for (const days of [1, 2, 40, 61]) await insert(tenantId, days);
+    await insert(other, 1);
+    const get = (id: string) =>
+      handler(
+        request('/v1/tenants/' + id + '/health-summary', {
+          headers: { cookie: 'session=' + session!.token }
+        })
+      );
+    expect((await get(other)).status).toBe(403);
+    expect(await (await get(tenantId)).json()).toMatchObject({
+      requests: '2',
+      prior_requests: '1',
+      recorded_tokens: '14',
+      mean_rating: null,
+      open_cases: '0'
+    });
+  });
   it('applies playground authentication, tenant scope, CSRF, bounded text and rate limits to dictated questions', async () => {
     const auth = new AuthenticationService(db),
       session = await auth.login('http-owner@example.invalid', 'HTTP secure password');

@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 
 import { useState } from 'react';
@@ -158,6 +159,7 @@ export default function BotManager({
               </span>
               <section className="actions">
                 <button onClick={() => toggle(b)}>{b.is_active ? 'Disable' : 'Enable'}</button>
+                <Link href={`/dashboard/chatbots/${b.id}/diagnostics`}>Diagnostics</Link>
                 <button onClick={() => openWidgetSettings(b)}>Widget settings</button>
                 <button className="danger" onClick={() => remove(b)}>
                   Delete

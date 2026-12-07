@@ -1,0 +1,181 @@
+import CaseActions from './case-actions';
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
+import Link from 'next/link';
+import { PageIntro } from '../page-intro';
+import AgentPermissions from './agent-permissions';
+import SupportForm from './support-form';
+
+type Ticket = {
+  id: string;
+  subject: string;
+  category: string;
+  priority: string;
+  department: string;
+  assigned_to: string | null;
+  triage_revision: number;
+  description: string;
+  status: string;
+};
+export default async function Support({
+  searchParams
+}: {
+  searchParams: Promise<{ tenant?: string; ticket?: string; page?: string; before?: string }>;
+}) {
+  const q = await searchParams,
+    headers = { cookie: (await cookies()).toString() },
+    api = process.env.API_BASE_URL;
+  const me = await fetch(api + '/v1/me', { headers, cache: 'no-store' });
+  if (me.status === 401) redirect('/login');
+  if (!me.ok) return <main className="state">Unable to load your session.</main>;
+  const identity = (await me.json()) as {
+    isSuperAdmin: boolean;
+    memberships: { tenantId: string; role: string }[];
+  };
+  const tenant = q.tenant ?? identity.memberships[0]?.tenantId;
+  if (
+    !tenant ||
+    (!identity.isSuperAdmin && !identity.memberships.some((m) => m.tenantId === tenant))
+  )
+    return <main className="state">Workspace unavailable.</main>;
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+  if (!uuid.test(tenant) || (q.ticket && !uuid.test(q.ticket)))
+    return <main className="state">Invalid ticket or workspace.</main>;
+  const home = '/dashboard/support?tenant=' + tenant;
+  const base = api + '/v1/tenants/' + tenant + '/support-tickets';
+  const page = Number(q.page ?? 1);
+  const url = q.ticket
+    ? base + '/' + q.ticket + (q.before ? '?before=' + encodeURIComponent(q.before) : '')
+    : base + '?page=' + page;
+  const response = await fetch(url, { headers, cache: 'no-store' });
+  if (!response.ok)
+    return (
+      <main className="state">
+        Support records unavailable. <Link href={home}>Return to tickets</Link>
+      </main>
+    );
+  const owner = identity.memberships.some(
+    (m) => m.tenantId === tenant && m.role === 'client_owner'
+  );
+  const directory =
+    !q.ticket && (owner || identity.isSuperAdmin)
+      ? await fetch(api + '/v1/tenants/' + tenant + '/support-access/agents', {
+          headers,
+          cache: 'no-store'
+        })
+      : null;
+  const agents = directory?.ok ? await directory.json() : null;
+  const data = (await response.json()) as {
+    feedback: { rating: number; comment: string; created_at: string }[];
+    tickets: Ticket[];
+    hasNext: boolean;
+    ticket: Ticket;
+    updates: {
+      id: string;
+      message: string;
+      status: string;
+      actor_kind: string;
+      created_at: string;
+    }[];
+    hasOlder: boolean;
+  };
+  return (
+    <main className="page">
+      <PageIntro
+        title="Customer support"
+        description="Contact platform support and follow your workspace’s cases."
+        section="Workspace support"
+        icon="handoffs"
+      />
+      {q.ticket ? (
+        <>
+          <Link href={home}>All tickets</Link>
+          <section className="panel">
+            <h2>{data.ticket.subject}</h2>
+            <p>
+              {data.ticket.category} · {data.ticket.status.replaceAll('_', ' ')}
+            </p>
+            <p>{data.ticket.description}</p>
+            <small>Ticket {data.ticket.id}</small>
+          </section>
+          <section className="panel">
+            <h2>Case history</h2>
+            {data.updates.length === 0 ? (
+              <p>No replies yet.</p>
+            ) : (
+              data.updates.map((u) => (
+                <article key={u.id}>
+                  <strong>
+                    {u.actor_kind === 'staff' ? 'Platform support' : 'Workspace member'}
+                  </strong>{' '}
+                  · <time>{new Date(u.created_at).toISOString()}</time>
+                  <p>{u.message}</p>
+                  <small>{u.status.replaceAll('_', ' ')}</small>
+                </article>
+              ))
+            )}
+            {data.hasOlder && (
+              <Link href={home + '&ticket=' + q.ticket + '&before=' + data.updates.at(-1)!.id}>
+                Older updates
+              </Link>
+            )}
+          </section>
+          <CaseActions
+            tenant={tenant}
+            staff={identity.isSuperAdmin}
+            ticket={data.ticket}
+            hasFeedback={data.feedback.length > 0}
+          />
+          {data.feedback.length > 0 && (
+            <section className="panel">
+              <h2>Resolution feedback</h2>
+              {data.feedback.map((f, i) => (
+                <p key={i}>
+                  {f.rating}/5 · {f.comment || 'No comment'}
+                </p>
+              ))}
+            </section>
+          )}
+          {data.ticket.status !== 'closed' && (
+            <SupportForm
+              key={data.ticket.id + data.ticket.status}
+              tenant={tenant}
+              ticket={data.ticket.id}
+              status={data.ticket.status}
+              staff={identity.isSuperAdmin}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <SupportForm tenant={tenant} />
+          {agents && (
+            <AgentPermissions
+              tenant={tenant}
+              owner={owner}
+              staff={identity.isSuperAdmin}
+              agents={agents}
+            />
+          )}
+          {directory && !directory.ok && (
+            <p role="alert">Unable to load external agent permissions.</p>
+          )}
+          <section className="panel">
+            <h2>Workspace tickets</h2>
+            {!data.tickets.length && <p>No tickets on this page.</p>}
+            {data.tickets.map((t) => (
+              <p key={t.id}>
+                <Link href={home + '&ticket=' + t.id}>{t.subject}</Link> ·{' '}
+                {t.status.replaceAll('_', ' ')}
+              </p>
+            ))}
+            <div className="actions">
+              {page > 1 && <Link href={home + '&page=' + (page - 1)}>Previous</Link>}
+              {data.hasNext && <Link href={home + '&page=' + (page + 1)}>Next</Link>}
+            </div>
+          </section>
+        </>
+      )}
+    </main>
+  );
+}

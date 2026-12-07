@@ -44,6 +44,7 @@ export default async function Tenant({ params }: { params: Promise<{ id: string 
       </p>
       <TenantControls id={id} status={t.status} />
       <div className="actions">
+        <Link href={`/dashboard/support?tenant=${encodeURIComponent(id)}`}>Support tickets</Link>
         <Link href={`/dashboard/admin/billing?tenant=${encodeURIComponent(id)}`}>
           Manage billing
         </Link>

@@ -1,0 +1,305 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RAG+ external agent API",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/agents/customers/{customerId}/account": {
+      "post": {
+        "operationId": "readVerifiedCustomerAccount",
+        "summary": "Consume an owner grant and return one account summary",
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customerId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^CUS-[0-9A-Fa-f-]{36}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["verificationToken"],
+                "properties": {
+                  "verificationToken": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "writeOnly": true
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Grant consumed. Account summary at read time.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "customerId",
+                    "name",
+                    "status",
+                    "registeredAt",
+                    "chatbotCount",
+                    "documentCount",
+                    "indexedDocumentCount",
+                    "memberCount",
+                    "conversationCount",
+                    "subscription",
+                    "onboarding"
+                  ],
+                  "properties": {
+                    "customerId": {
+                      "type": "string",
+                      "pattern": "^CUS-[0-9A-F-]{36}$"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "registeredAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "chatbotCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "documentCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "indexedDocumentCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "memberCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "conversationCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "subscription": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "required": ["plan", "status", "periodEndsAt"],
+                          "properties": {
+                            "plan": {
+                              "type": ["string", "null"]
+                            },
+                            "status": {
+                              "type": "string"
+                            },
+                            "periodEndsAt": {
+                              "type": ["string", "null"],
+                              "format": "date-time"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "onboarding": {
+                      "type": "object",
+                      "required": ["chatbot", "upload", "indexing", "allowedWebsite", "answered"],
+                      "properties": {
+                        "chatbot": {
+                          "type": "boolean"
+                        },
+                        "upload": {
+                          "type": "boolean"
+                        },
+                        "indexing": {
+                          "type": "boolean"
+                        },
+                        "allowedWebsite": {
+                          "type": "boolean"
+                        },
+                        "answered": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid credentials, consent, membership or workspace"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/agents/tenants/{tenantId}/product-knowledge": {
+      "get": {
+        "operationId": "readPublishedProductKnowledge",
+        "summary": "Search current approved product articles or fetch one by slug; requires knowledge:read.",
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One current article, or a page of article summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "slug": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "category": {
+                          "type": "string"
+                        },
+                        "updated_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "body": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["slug", "title", "category", "updated_at", "revision", "body"]
+                    },
+                    {
+                      "type": "object",
+                      "required": ["articles", "hasNext"],
+                      "properties": {
+                        "articles": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "slug": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "category": {
+                                "type": "string"
+                              },
+                              "updated_at": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "revision": {
+                                "type": "integer",
+                                "minimum": 1
+                              }
+                            },
+                            "required": ["slug", "title", "category", "updated_at", "revision"]
+                          }
+                        },
+                        "hasNext": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter"
+          },
+          "403": {
+            "description": "Invalid, revoked or incorrectly scoped credential"
+          },
+          "404": {
+            "description": "No current published version"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "agentCredential": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

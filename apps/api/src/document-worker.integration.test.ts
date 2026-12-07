@@ -316,6 +316,68 @@ live('document worker and RAG integration', () => {
       );
   });
 
+  it('cites only compatible passages from the selected knowledge base and declines mismatched indexes', async () => {
+    const bot = crypto.randomUUID(),
+      second = crypto.randomUUID(),
+      scope = { tenantId: tenantA, userId: user };
+    await db.withTenantScope(scope, (c) =>
+      c.query(
+        "INSERT INTO chatbots(id,tenant_id,name,is_active) VALUES ($1,app_tenant_id(),'Field guide',true),($2,app_tenant_id(),'Other guide',true)",
+        [bot, second]
+      )
+    );
+    const guide = 'The emergency assembly point is Cedar Gate.';
+    const source = await createDocument(tenantA, bot, guide);
+    const distractor = await createDocument(tenantA, second, 'The other site uses Juniper Gate.');
+    await worker.process(tenantA, user, source);
+    await worker.process(tenantA, user, distractor);
+    const answer = vi.fn(async (input: { context: { text: string }[] }) => {
+      expect(input.context.map((c) => c.text)).toEqual([guide]);
+      return { text: guide, inputTokens: 10, outputTokens: 8 };
+    });
+    const runtime: ProviderRuntime = {
+      embed: async () => ({ vectors: [[0.1, 0.2, 0.3]], inputTokens: 1 }),
+      answer
+    };
+    const ask = () =>
+      new RagService(db, new FixedResolver(runtime)).answer({
+        ...scope,
+        chatbotId: bot,
+        question: 'Where should we assemble?'
+      });
+    const result = await ask();
+    expect(result.status).toBe('answered');
+    expect(result.sources.map((c) => c.documentId)).toEqual([source]);
+    const chunk = await db.withTenantScope(scope, (c) =>
+      c.query(
+        'SELECT id,content FROM document_chunks WHERE document_id=$1 AND tenant_id=app_tenant_id()',
+        [source]
+      )
+    );
+    expect(result.sources[0]?.chunkId).toBe(chunk.rows[0]!.id);
+    expect(chunk.rows[0]!.content).toBe(guide);
+    const mismatch = async (set: string) => {
+      await db.withTenantScope(scope, (c) =>
+        c.query(
+          'UPDATE embeddings SET ' + set + ' WHERE tenant_id=app_tenant_id() AND chunk_id=$1',
+          [chunk.rows[0]!.id]
+        )
+      );
+      expect(await ask()).toEqual({ status: 'no_context', answer: null, sources: [] });
+    };
+    try {
+      await mismatch("model='different-model'");
+      await mismatch("model='embed-model',provider='different-provider'");
+      await mismatch("provider='openai',dimensions=2,embedding='[1,0]'::vector");
+      expect(answer).toHaveBeenCalledTimes(1);
+    } finally {
+      await db.withTenantScope(scope, (c) =>
+        c.query('DELETE FROM embeddings WHERE tenant_id=app_tenant_id() AND chunk_id=$1', [
+          chunk.rows[0]!.id
+        ])
+      );
+    }
+  }, 30000);
   it('returns no context or citations when every indexed chunk has negative cosine similarity', async () => {
     const chatbotId = crypto.randomUUID();
     await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>

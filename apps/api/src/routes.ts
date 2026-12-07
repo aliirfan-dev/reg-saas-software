@@ -1,3 +1,14 @@
+import { customerHealth } from './customer-health.js';
+import { publishedArticles, editArticles } from './product-knowledge.js';
+import { referrals } from './referrals.js';
+import { ticketAction } from './support-triage.js';
+import { customerProfile } from './customer-profile.js';
+import { chatbotDiagnostics } from './chatbot-diagnostics.js';
+import { comparePlans } from './billing/recommendations.js';
+import { verifyWorkspaceEmail } from './email-verification.js';
+import { manageAgentAccess, verifiedAccount } from './agent-access.js';
+import { handleSupport } from './support.js';
+import { workspaceSummary } from './workspace-summary.js';
 import {
   recordIssue,
   allocate,
@@ -425,6 +436,41 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     }
     return json({ error: 'NOT_FOUND' }, 404, publicCors);
   }
+  const library = url.pathname.match(/^\/v1\/agents\/tenants\/([^/]+)\/product-knowledge$/);
+  if (library && r.method === 'GET') {
+    if (await limited('agent.knowledge', 60)) return json({ error: 'RATE_LIMITED' }, 429);
+    const tenantId = library[1]!,
+      key = r.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+    if (!uuidPattern.test(tenantId) || !key) return json({ error: 'AGENT_ACCESS_DENIED' }, 403);
+    return s.database.withTenantScope(
+      { tenantId, userId: '00000000-0000-4000-8000-000000000000' },
+      async (c) => {
+        const active = await c.query(
+          "SELECT a.id FROM support_agents a JOIN tenants t ON t.id=a.tenant_id WHERE a.tenant_id=app_tenant_id() AND a.scope='knowledge:read' AND a.token_hash=$1 AND a.revoked_at IS NULL AND t.status NOT IN ('suspended','deleting','cancelled') FOR SHARE OF a",
+          [hashToken(key)]
+        );
+        if (!active.rows.length) return json({ error: 'AGENT_ACCESS_DENIED' }, 403);
+        return publishedArticles(c, url.searchParams);
+      }
+    );
+  }
+  const accountRead = url.pathname.match(/^\/v1\/agents\/customers\/CUS-([^/]+)\/account$/i);
+  if (accountRead) {
+    if (r.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    if (await limited('agent.account', 30)) return json({ error: 'RATE_LIMITED' }, 429);
+    const tenant = accountRead[1]!;
+    const bearer = r.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
+    if (!uuidPattern.test(tenant) || !bearer) return json({ error: 'AGENT_ACCESS_DENIED' }, 403);
+    return s.database.withTenantScope(
+      { tenantId: tenant, userId: '00000000-0000-4000-8000-000000000000' },
+      (c) =>
+        verifiedAccount(
+          c,
+          bearer,
+          (body as { verificationToken?: unknown } | null)?.verificationToken
+        )
+    );
+  }
   const token = cookieValue(r.headers.get('cookie') ?? undefined);
   const principal = token ? await s.auth.principal(token) : null;
   if (r.method === 'GET' && url.pathname === '/v1/admin/operations') {
@@ -679,6 +725,22 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       tenantCount: Number(tenants.rows[0]?.count ?? 0),
       userCount: Number(users.rows[0]?.count ?? 0)
     });
+  }
+  if (url.pathname === '/v1/admin/product-knowledge' && ['POST', 'GET'].includes(r.method)) {
+    if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method === 'POST' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('knowledge.editor:' + principal.userId, 60))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTransaction((c) =>
+      editArticles(c, r.method, url.searchParams, body, token!, principal.userId)
+    );
+  }
+  if (url.pathname === '/v1/product-knowledge' && r.method === 'GET') {
+    if (!principal || (!principal.isSuperAdmin && !principal.memberships.size))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (await limited('knowledge.reader:' + principal.userId, 60))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTransaction((c) => publishedArticles(c, url.searchParams));
   }
   if (url.pathname === '/v1/admin/plans') {
     if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
@@ -1179,35 +1241,171 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       })
     );
   }
+  const healthSummary = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/health-summary$/);
+  if (healthSummary && r.method === 'GET') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = healthSummary[1]!;
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (await limited('customer-health:' + principal.userId, 30))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return json(
+      await s.database.withTenantScope({ tenantId, userId: principal.userId }, customerHealth),
+      200,
+      { 'cache-control': 'private, no-store' }
+    );
+  }
+  const referral = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/referrals\/(summary|issue|claim)$/);
+  if (referral) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = referral[1]!;
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== 'GET' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('referrals:' + principal.userId, 20))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+      referrals(c, referral[2]!, r.method, body)
+    );
+  }
+  const profile = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/customer-profile$/);
+  if (profile && ['GET', 'PATCH'].includes(r.method)) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = profile[1]!;
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method === 'PATCH' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('profile:' + principal.userId, 30))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+      customerProfile(c, r.method, body)
+    );
+  }
+  const diagnostics = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)\/diagnostics$/
+  );
+  if (diagnostics && r.method === 'GET') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = diagnostics[1]!,
+      bot = diagnostics[2]!;
+    if (!principal.memberships.has(tenantId)) return json({ error: 'FORBIDDEN' }, 403);
+    if (!uuidPattern.test(bot)) return json({ error: 'INVALID_CHATBOT' }, 400);
+    if (await limited('diagnostics:' + principal.userId, 30))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    const data = await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+      chatbotDiagnostics(c, bot)
+    );
+    return data
+      ? json(data, 200, { 'cache-control': 'private, no-store' })
+      : json({ error: 'NOT_FOUND' }, 404);
+  }
+  const compare = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/plan-comparison$/);
+  if (compare && r.method === 'GET') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = compare[1]!;
+    if (!uuidPattern.test(tenantId) || !principal.memberships.has(tenantId))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (await limited('plan-comparison:' + principal.userId, 30))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+      comparePlans(c, url.searchParams)
+    );
+  }
+  const emailCheck = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/email-verification\/(request|confirm)$/
+  );
+  if (emailCheck && r.method === 'POST') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = emailCheck[1]!;
+    if (!uuidPattern.test(tenantId) || !principal.memberships.has(tenantId))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    const op = emailCheck[2]!;
+    if (
+      !(await s.limiter.allow(
+        'email-verification:' + op + ':' + principal.userId,
+        op === 'request' ? 3 : 12
+      ))
+    )
+      return json({ error: 'RATE_LIMITED' }, 429);
+    const origin = s.config?.APP_BASE_URL;
+    if (!origin) return json({ error: 'MAIL_UNAVAILABLE' }, 503);
+    return verifyWorkspaceEmail(
+      s.database,
+      { tenantId, userId: principal.userId },
+      s.mail,
+      origin,
+      op,
+      body
+    );
+  }
+  const access = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/support-access\/(agents|grant|revoke-grant|revoke-agent)$/
+  );
+  if (access) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenant = access[1]!;
+    if (!uuidPattern.test(tenant)) return json({ error: 'INVALID_TENANT' }, 400);
+    if (!principal.isSuperAdmin && principal.memberships.get(tenant) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== 'GET' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('support.access:' + principal.userId, 30))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTenantScope({ tenantId: tenant, userId: principal.userId }, async (c) => {
+      if (!(await c.query('SELECT 1 FROM tenants WHERE id=app_tenant_id()')).rows.length)
+        return json({ error: 'NOT_FOUND' }, 404);
+      return manageAgentAccess(c, principal, tenant, access[2]!, r.method, body);
+    });
+  }
+  const support = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/support-tickets(?:\/([^/]+)(?:\/(triage|feedback))?)?$/
+  );
+  if (support?.[1]) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = support[1];
+    if (!uuidPattern.test(tenantId)) return json({ error: 'INVALID_TENANT' }, 400);
+    if (!principal.isSuperAdmin && !principal.memberships.has(tenantId))
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== 'GET' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('support:' + principal.userId, r.method === 'GET' ? 100 : 20))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTenantScope({ tenantId, userId: principal.userId }, async (c) => {
+      if (!(await c.query('SELECT 1 FROM tenants WHERE id=app_tenant_id()')).rows.length)
+        return json({ error: 'NOT_FOUND' }, 404);
+      if (support[3]) {
+        if (r.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+        if (!uuidPattern.test(support[2]!)) return json({ error: 'INVALID_TICKET' }, 400);
+        return ticketAction(c, principal.isSuperAdmin, support[2]!, support[3], body);
+      }
+      return handleSupport(
+        c,
+        principal.userId,
+        principal.isSuperAdmin,
+        r.method,
+        support[2],
+        url.searchParams,
+        body
+      );
+    });
+  }
   const workspace = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/workspace$/);
   if (r.method === 'GET' && workspace?.[1]) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
     if (!principal.isSuperAdmin && !principal.memberships.has(workspace[1]))
       return json({ error: 'FORBIDDEN' }, 403);
+    if (!uuidPattern.test(workspace[1])) return json({ error: 'INVALID_TENANT' }, 400);
     const value = await s.database.withTenantScope(
       { tenantId: workspace[1], userId: principal.userId },
       async (c) => {
-        const [bots, documents, indexedDocuments, members, conversations] = await Promise.all([
-          c.query<{ count: string }>('SELECT count(*)::text AS count FROM chatbots'),
-          c.query<{ count: string }>(
-            'SELECT count(*)::text AS count FROM documents WHERE deleted_at IS NULL'
-          ),
-          c.query<{ count: string }>(
-            "SELECT count(*)::text AS count FROM documents WHERE deleted_at IS NULL AND status='indexed'"
-          ),
-          c.query<{ count: string }>('SELECT count(*)::text AS count FROM tenant_memberships'),
-          c.query<{ count: string }>('SELECT count(*)::text AS count FROM conversations')
-        ]);
-        return {
-          chatbotCount: Number(bots.rows[0]?.count ?? 0),
-          documentCount: Number(documents.rows[0]?.count ?? 0),
-          indexedDocumentCount: Number(indexedDocuments.rows[0]?.count ?? 0),
-          memberCount: Number(members.rows[0]?.count ?? 0),
-          conversationCount: Number(conversations.rows[0]?.count ?? 0)
-        };
+        const workspace = await workspaceSummary(c);
+        if (!workspace) return null;
+        const verification = await c.query(
+          'SELECT v.verified_at FROM workspace_email_verification v JOIN users u ON u.id=v.user_id AND u.email=v.email WHERE v.tenant_id=app_tenant_id() AND v.user_id=app_user_id()'
+        );
+        return { ...workspace, emailVerifiedAt: verification.rows[0]?.verified_at ?? null };
       }
     );
-    return json(value);
+    return value ? json(value) : json({ error: 'NOT_FOUND' }, 404);
   }
   if (r.method === 'POST' && url.pathname === '/v1/auth/logout') {
     if (!principal || !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);

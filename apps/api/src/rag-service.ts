@@ -83,7 +83,7 @@ export class RagService {
       embedding.provider === 'gemini' && embedding.model === 'gemini-embedding-001' ? 0.4 : 1;
     const chunks = await this.db.withTenantScope(input, (client) =>
       client.query<RetrievedChunk>(
-        "SELECT dc.id AS chunk_id,d.id AS document_id,dc.content,d.filename,(e.embedding <=> $2::vector) AS distance FROM embeddings e JOIN document_chunks dc ON dc.id=e.chunk_id JOIN documents d ON d.id=dc.document_id JOIN knowledge_sources ks ON ks.id=d.knowledge_source_id WHERE e.tenant_id=app_tenant_id() AND d.tenant_id=app_tenant_id() AND (ks.chatbot_id=$1 OR ks.chatbot_id IS NULL) AND d.status='indexed' AND d.deleted_at IS NULL AND e.model=$3 AND e.dimensions=$4 AND e.provider=$5 AND (e.embedding <=> $2::vector) < $6 ORDER BY e.embedding <=> $2::vector LIMIT 8",
+        "SELECT dc.id AS chunk_id,d.id AS document_id,dc.content,d.filename,(e.embedding <=> $2::vector) AS distance FROM embeddings e JOIN document_chunks dc ON dc.id=e.chunk_id AND dc.tenant_id=e.tenant_id JOIN documents d ON d.id=dc.document_id AND d.tenant_id=dc.tenant_id JOIN knowledge_sources ks ON ks.id=d.knowledge_source_id AND ks.tenant_id=d.tenant_id WHERE e.tenant_id=app_tenant_id() AND d.tenant_id=app_tenant_id() AND (ks.chatbot_id=$1 OR ks.chatbot_id IS NULL) AND d.status='indexed' AND d.deleted_at IS NULL AND e.model=$3 AND e.dimensions=$4 AND e.provider=$5 AND CASE WHEN vector_dims(e.embedding)=$4 THEN (e.embedding <=> $2::vector) < $6 ELSE false END ORDER BY e.embedding <=> $2::vector LIMIT 8",
         [
           input.chatbotId,
           `[${vector.join(',')}]`,
