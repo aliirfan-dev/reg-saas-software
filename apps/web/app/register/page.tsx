@@ -1,6 +1,7 @@
 'use client';
 import { AccessFrame } from '../access-frame';
 import Link from 'next/link';
+import { signupDestination } from '../../lib/referral-link';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 export default function Register() {
@@ -21,7 +22,7 @@ export default function Register() {
         body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget)))
       });
       if (response.ok) {
-        router.replace('/dashboard');
+        router.replace(signupDestination(window.location.hash));
         return;
       }
       setError(

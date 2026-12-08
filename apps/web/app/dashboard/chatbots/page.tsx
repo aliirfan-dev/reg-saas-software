@@ -18,7 +18,7 @@ export default async function Chatbots() {
     api = process.env.API_BASE_URL;
   const me = await fetch(`${api}/v1/me`, { headers: { cookie }, cache: 'no-store' });
   if (me.status === 401) redirect('/login');
-  const user = (await me.json()) as { memberships: { tenantId: string }[] };
+  const user = (await me.json()) as { memberships: { tenantId: string; role: string }[] };
   const tenantId = user.memberships[0]?.tenantId;
   if (!tenantId) return <main className="state">No tenant workspace is assigned.</main>;
   const r = await fetch(`${api}/v1/tenants/${tenantId}/chatbots`, {
@@ -36,6 +36,7 @@ export default async function Chatbots() {
       />
       <BotManager
         tenantId={tenantId}
+        canPublish={user.memberships[0]?.role === 'client_owner'}
         initialBots={(await r.json()) as Bot[]}
         publicRuntimeApi={api}
       />

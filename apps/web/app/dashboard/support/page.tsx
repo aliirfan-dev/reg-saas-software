@@ -10,6 +10,7 @@ type Ticket = {
   id: string;
   subject: string;
   category: string;
+  conversation_id: string | null;
   priority: string;
   department: string;
   assigned_to: string | null;
@@ -20,7 +21,13 @@ type Ticket = {
 export default async function Support({
   searchParams
 }: {
-  searchParams: Promise<{ tenant?: string; ticket?: string; page?: string; before?: string }>;
+  searchParams: Promise<{
+    tenant?: string;
+    ticket?: string;
+    page?: string;
+    before?: string;
+    conversation?: string;
+  }>;
 }) {
   const q = await searchParams,
     headers = { cookie: (await cookies()).toString() },
@@ -96,6 +103,11 @@ export default async function Support({
               {data.ticket.category} · {data.ticket.status.replaceAll('_', ' ')}
             </p>
             <p>{data.ticket.description}</p>
+            {data.ticket.conversation_id && identity.memberships[0]?.tenantId === tenant && (
+              <Link href={'/dashboard/conversations?conversation=' + data.ticket.conversation_id}>
+                Read linked conversation
+              </Link>
+            )}
             <small>Ticket {data.ticket.id}</small>
           </section>
           <section className="panel">
@@ -148,7 +160,10 @@ export default async function Support({
         </>
       ) : (
         <>
-          <SupportForm tenant={tenant} />
+          <SupportForm
+            tenant={tenant}
+            conversation={q.conversation && uuid.test(q.conversation) ? q.conversation : undefined}
+          />
           {agents && (
             <AgentPermissions
               tenant={tenant}

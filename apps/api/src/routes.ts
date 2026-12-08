@@ -3,6 +3,7 @@ import { publishedArticles, editArticles } from './product-knowledge.js';
 import { referrals } from './referrals.js';
 import { ticketAction } from './support-triage.js';
 import { customerProfile } from './customer-profile.js';
+import { agentRevisions } from './agent-revisions.js';
 import { chatbotDiagnostics } from './chatbot-diagnostics.js';
 import { comparePlans } from './billing/recommendations.js';
 import { verifyWorkspaceEmail } from './email-verification.js';
@@ -1281,6 +1282,21 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       customerProfile(c, r.method, body)
     );
   }
+  const revisions = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)\/revisions$/);
+  if (revisions && (r.method === 'GET' || r.method === 'POST')) {
+    const tenantId = revisions[1]!,
+      id = revisions[2]!;
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (!uuidPattern.test(id)) return json({ error: 'INVALID_CHATBOT' }, 400);
+    if (r.method === 'POST' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('agent-revisions:' + principal.userId, 60))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+      agentRevisions(c, id, r.method, body, url.searchParams.get('before'))
+    );
+  }
   const diagnostics = url.pathname.match(
     /^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)\/diagnostics$/
   );
@@ -1575,36 +1591,56 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
             .then((x) => x.rows)
         )
       );
-    if (!csrf(r) || (await limited('knowledge-source', 20)))
-      return json({ error: 'CSRF_INVALID' }, 403);
-    const value = body as { name?: string; chatbotId?: string | null };
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('knowledge-source', 20)) return json({ error: 'RATE_LIMITED' }, 429);
+    const value = (body ?? {}) as { name?: unknown; chatbotId?: unknown };
+    if (sourceItem && !uuidPattern.test(sourceItem[2]!))
+      return json({ error: 'INVALID_INPUT' }, 400);
+    if (
+      value.chatbotId != null &&
+      (typeof value.chatbotId !== 'string' || !uuidPattern.test(value.chatbotId))
+    )
+      return json({ error: 'INVALID_INPUT' }, 400);
     if (r.method === 'POST' && sources) {
-      if (!value.name?.trim()) return json({ error: 'INVALID_INPUT' }, 400);
+      if (
+        typeof value.name !== 'string' ||
+        !value.name.trim() ||
+        value.name.length > 160 ||
+        value.name.includes('\0')
+      )
+        return json({ error: 'INVALID_INPUT' }, 400);
       const name = value.name.trim();
       const created = await s.database.withTenantScope(access, (c) =>
         c.query(
-          'INSERT INTO knowledge_sources (tenant_id,chatbot_id,name) VALUES (app_tenant_id(),$1,$2) RETURNING id,name,chatbot_id,created_at',
+          'INSERT INTO knowledge_sources (tenant_id,chatbot_id,name) SELECT app_tenant_id(),$1,$2 WHERE $1::uuid IS NULL OR EXISTS(SELECT 1 FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1) RETURNING id,name,chatbot_id,created_at',
           [value.chatbotId ?? null, name]
         )
       );
-      return json(created.rows[0], 201);
+      return created.rows[0] ? json(created.rows[0], 201) : json({ error: 'NOT_FOUND' }, 404);
     }
     if (r.method === 'PATCH' && sourceItem) {
-      if (!value.name?.trim()) return json({ error: 'INVALID_INPUT' }, 400);
+      if (
+        typeof value.name !== 'string' ||
+        !value.name.trim() ||
+        value.name.length > 160 ||
+        value.name.includes('\0')
+      )
+        return json({ error: 'INVALID_INPUT' }, 400);
       const name = value.name.trim();
       const updated = await s.database.withTenantScope(access, (c) =>
         c.query(
-          'UPDATE knowledge_sources SET name=$1,chatbot_id=$2 WHERE id=$3 AND tenant_id=app_tenant_id() RETURNING id,name,chatbot_id,created_at',
-          [name, value.chatbotId ?? null, sourceItem[2]]
+          'UPDATE knowledge_sources SET name=$1,chatbot_id=CASE WHEN $4 THEN $2::uuid ELSE chatbot_id END WHERE id=$3 AND tenant_id=app_tenant_id() AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$2)) RETURNING id,name,chatbot_id,created_at',
+          [name, value.chatbotId ?? null, sourceItem[2], value.chatbotId !== undefined]
         )
       );
       return updated.rows[0] ? json(updated.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
     }
     if (r.method === 'DELETE' && sourceItem) {
       const removed = await s.database.withTenantScope(access, (c) =>
-        c.query('DELETE FROM knowledge_sources WHERE id=$1 AND tenant_id=app_tenant_id()', [
-          sourceItem[2]
-        ])
+        c.query(
+          'DELETE FROM knowledge_sources WHERE id=$1 AND tenant_id=app_tenant_id() RETURNING id',
+          [sourceItem[2]]
+        )
       );
       return removed.rows.length ? json({ ok: true }, 204) : json({ error: 'NOT_FOUND' }, 404);
     }
@@ -1857,7 +1893,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           const result = await s.database.withTenantScope(access, async (c) => {
             await enforcePlanLimits(c, [['chatbots', 1]]);
             return c.query(
-              'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id, public_id, name, is_active',
+              'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id, public_id, name, welcome_message, language, instructions, response_style, allowed_domains, is_active',
               [
                 name,
                 v.welcomeMessage?.trim() || 'How can I help you today?',
@@ -1886,6 +1922,12 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           isActive?: boolean;
           allowedDomains?: string[];
         };
+        if (
+          v.instructions !== undefined &&
+          !principal.isSuperAdmin &&
+          principal.memberships.get(tenantId) !== 'client_owner'
+        )
+          return json({ error: 'FORBIDDEN' }, 403);
         if (
           v.allowedDomains !== undefined &&
           (!Array.isArray(v.allowedDomains) ||

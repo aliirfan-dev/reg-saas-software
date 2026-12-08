@@ -57,6 +57,184 @@ live('HTTP security integration', () => {
       });
   });
   afterAll(async () => db.close());
+  it('links cases to workspace conversations, deduplicates retries and preserves cases after transcript removal', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const headers = { cookie: 'session=' + session!.token + '; csrf=case', 'x-csrf-token': 'case' };
+    const source = crypto.randomUUID(),
+      foreign = crypto.randomUUID(),
+      remoteBot = crypto.randomUUID(),
+      key = crypto.randomUUID();
+    const send = (conversationId: string | null) =>
+      handler(
+        request('/v1/tenants/' + tenant + '/support-tickets', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            subject: 'Transcript review',
+            description: 'Check this response.',
+            category: 'technical',
+            requestId: key,
+            conversationId
+          })
+        })
+      );
+    await db.withTenantScope({ tenantId: other, userId: owner }, async (c) => {
+      await c.query(
+        "INSERT INTO chatbots(id,tenant_id,name) VALUES($1,app_tenant_id(),'Foreign source')",
+        [remoteBot]
+      );
+      await c.query(
+        'INSERT INTO conversations(id,tenant_id,chatbot_id) VALUES($1,app_tenant_id(),$2)',
+        [foreign, remoteBot]
+      );
+    });
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query('INSERT INTO conversations(id,tenant_id,chatbot_id) VALUES($1,app_tenant_id(),$2)', [
+        source,
+        publicBot
+      ])
+    );
+    try {
+      expect((await send(foreign)).status).toBe(404);
+      const first = await send(source);
+      expect(first.status).toBe(201);
+      const item = await first.json();
+      expect(item.conversation_id).toBe(source);
+      expect((await (await send(source)).json()).id).toBe(item.id);
+      expect((await send(null)).status).toBe(409);
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+        c.query('DELETE FROM conversations WHERE id=$1', [source])
+      );
+      const result = await handler(
+        request('/v1/tenants/' + tenant + '/support-tickets/' + item.id, { headers })
+      );
+      expect(result.status).toBe(200);
+      expect((await result.json()).ticket.conversation_id).toBeNull();
+    } finally {
+      await db.withTenantScope({ tenantId: other, userId: owner }, async (c) => {
+        await c.query('DELETE FROM conversations WHERE id=$1', [foreign]);
+        await c.query('DELETE FROM chatbots WHERE id=$1', [remoteBot]);
+      });
+    }
+  });
+  it('keeps knowledge assignments tenant-local, preserves assignment on rename and returns deletion status', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const headers = {
+      cookie: 'session=' + session!.token + '; csrf=sources',
+      'x-csrf-token': 'sources'
+    };
+    const remote = crypto.randomUUID();
+    await db.withTenantScope({ tenantId: other, userId: owner }, (c) =>
+      c.query(
+        "INSERT INTO chatbots(id,tenant_id,name) VALUES($1,app_tenant_id(),'Other assistant')",
+        [remote]
+      )
+    );
+    const source = (method: string, path: string, data?: object) =>
+      handler(
+        request('/v1/tenants/' + tenant + '/knowledge-sources' + path, {
+          method,
+          headers,
+          ...(data ? { body: JSON.stringify(data) } : {})
+        })
+      );
+    try {
+      expect((await source('POST', '', { name: 'Foreign', chatbotId: remote })).status).toBe(404);
+      const r = await source('POST', '', { name: 'Scoped knowledge', chatbotId: publicBot });
+      expect(r.status).toBe(201);
+      const path = '/' + (await r.json()).id;
+      expect((await source('PATCH', path, { name: 'Foreign', chatbotId: remote })).status).toBe(
+        404
+      );
+      expect((await (await source('PATCH', path, { name: 'Renamed' })).json()).chatbot_id).toBe(
+        publicBot
+      );
+      expect(
+        (await (await source('PATCH', path, { name: 'Shared', chatbotId: null })).json()).chatbot_id
+      ).toBeNull();
+      expect((await source('DELETE', path)).status).toBe(204);
+      expect((await source('DELETE', path)).status).toBe(404);
+    } finally {
+      await db.withTenantScope({ tenantId: other, userId: owner }, (c) =>
+        c.query('DELETE FROM chatbots WHERE id=$1', [remote])
+      );
+    }
+  });
+  it('serializes competing instruction publications and rolls back by publishing a new revision', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const headers = { cookie: 'session=' + session!.token + '; csrf=rev', 'x-csrf-token': 'rev' };
+    const bot = crypto.randomUUID();
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query(
+        "INSERT INTO chatbots(id,tenant_id,name,instructions) VALUES($1,app_tenant_id(),'Revision fixture','Original instructions')",
+        [bot]
+      )
+    );
+    const uri = (workspace: string) =>
+      '/v1/tenants/' + workspace + '/chatbots/' + bot + '/revisions';
+    const publish = (data: unknown) =>
+      handler(request(uri(tenant), { method: 'POST', headers, body: JSON.stringify(data) }));
+    try {
+      expect((await handler(request(uri(other), { headers }))).status).toBe(403);
+      expect((await handler(request(uri(tenant)))).status).toBe(401);
+      expect(
+        (
+          await handler(
+            request(uri(tenant), {
+              method: 'POST',
+              headers: { cookie: headers.cookie },
+              body: '{}'
+            })
+          )
+        ).status
+      ).toBe(403);
+      const attempts = await Promise.all(
+        ['New instructions', 'Competing instructions'].map((instructions) =>
+          publish({ instructions, expectedRevision: 1 })
+        )
+      );
+      expect(attempts.map((r) => r.status).sort()).toEqual([201, 409]);
+      expect((await publish({ expectedRevision: 2, restoreRevision: 99 })).status).toBe(404);
+      expect((await publish({ expectedRevision: 2, restoreRevision: 1 })).status).toBe(201);
+      const versions = await (await handler(request(uri(tenant), { headers }))).json();
+      expect(versions.versions.map((v: { revision: number }) => v.revision)).toEqual([3, 2, 1]);
+      expect(versions.versions[0].instructions).toBe('Original instructions');
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
+        expect(
+          (await c.query('SELECT instructions FROM chatbots WHERE id=$1', [bot])).rows[0]
+            ?.instructions
+        ).toBe('Original instructions');
+        expect(
+          (
+            await c.query(
+              "SELECT id FROM audit_logs WHERE target_id=$1 AND action='agent.instructions_published'",
+              [bot]
+            )
+          ).rows
+        ).toHaveLength(2);
+      });
+      expect(
+        await db.withTenantScope(
+          { tenantId: other, userId: owner },
+          async (c) =>
+            (await c.query('SELECT revision FROM agent_revisions WHERE chatbot_id=$1', [bot])).rows
+        )
+      ).toEqual([]);
+    } finally {
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+        c.query('DELETE FROM chatbots WHERE id=$1', [bot])
+      );
+    }
+  });
   it('returns the permanent workspace reference and setup evidence only to an authorized session', async () => {
     const session = await new AuthenticationService(db).login(
       'http-owner@example.invalid',

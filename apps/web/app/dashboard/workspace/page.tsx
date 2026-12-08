@@ -1,4 +1,5 @@
 import Referrals from './referrals';
+import { referralCode } from '../../../lib/referral-link';
 import { BusinessProfileForm } from './business-profile';
 import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
@@ -10,7 +11,7 @@ import { redirect } from 'next/navigation';
 export default async function Workspace({
   searchParams
 }: {
-  searchParams: Promise<{ tenant?: string }>;
+  searchParams: Promise<{ tenant?: string; ref?: string }>;
 }) {
   const cookie = (await cookies()).toString();
   const api = process.env.API_BASE_URL;
@@ -103,7 +104,13 @@ export default async function Workspace({
       {profileResponse && !profileResponse.ok && (
         <p role="alert">Unable to load the business profile.</p>
       )}
-      {referrals && <Referrals tenant={tenantId} summary={referrals} />}
+      {referrals && (
+        <Referrals
+          tenant={tenantId}
+          summary={referrals}
+          suggested={referralCode((await searchParams).ref)}
+        />
+      )}
       {referralResponse && !referralResponse.ok && <p role="alert">Unable to load referrals.</p>}
       <div className="grid">
         <article>

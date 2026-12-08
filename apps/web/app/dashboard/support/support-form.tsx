@@ -7,11 +7,13 @@ export default function SupportForm({
   tenant,
   ticket,
   status,
+  conversation,
   staff
 }: {
   tenant: string;
   ticket?: string;
   status?: string;
+  conversation?: string | undefined;
   staff?: boolean;
 }) {
   const router = useRouter(),
@@ -78,6 +80,12 @@ export default function SupportForm({
             Subject
             <input required maxLength={160} name="subject" />
           </label>
+          {conversation && (
+            <label>
+              <input type="checkbox" name="conversationId" value={conversation} defaultChecked />{' '}
+              Link the selected conversation to this case
+            </label>
+          )}
           <label>
             Category
             <select name="category">

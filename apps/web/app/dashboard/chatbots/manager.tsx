@@ -18,10 +18,12 @@ type Bot = {
 export default function BotManager({
   tenantId,
   initialBots,
+  canPublish,
   publicRuntimeApi
 }: {
   tenantId: string;
   initialBots: Bot[];
+  canPublish: boolean;
   publicRuntimeApi: string | undefined;
 }) {
   const [bots, setBots] = useState(initialBots);
@@ -50,6 +52,30 @@ export default function BotManager({
       setName('');
     } catch {
       setError('Unable to save chatbot.');
+    }
+  }
+  const [copying, setCopying] = useState(false);
+  async function duplicate(b: Bot) {
+    if (copying) return;
+    setCopying(true);
+    setError('');
+    setNotice('');
+    try {
+      const next = await call('', 'POST', {
+        name: b.name.slice(0, 113) + ' (copy)',
+        welcomeMessage: b.welcome_message,
+        language: b.language,
+        instructions: b.instructions,
+        responseStyle: b.response_style
+      });
+      setBots((rows) => [next, ...rows]);
+      setNotice(
+        'Assistant settings copied. Connect knowledge and enable the new assistant when ready.'
+      );
+    } catch {
+      setError('Unable to duplicate this assistant. Check your chatbot allowance.');
+    } finally {
+      setCopying(false);
     }
   }
   async function toggle(b: Bot) {
@@ -134,6 +160,7 @@ export default function BotManager({
         </label>
         <button>Create chatbot</button>
       </form>
+      {!selectedWidget && notice && <p role="status">{notice}</p>}
       {error && (
         <p className="error" role="alert">
           {error}
@@ -159,6 +186,14 @@ export default function BotManager({
               </span>
               <section className="actions">
                 <button onClick={() => toggle(b)}>{b.is_active ? 'Disable' : 'Enable'}</button>
+                {canPublish && (
+                  <button disabled={copying} onClick={() => void duplicate(b)}>
+                    Duplicate settings
+                  </button>
+                )}
+                {canPublish && (
+                  <Link href={`/dashboard/chatbots/${b.id}/instructions`}>Instructions</Link>
+                )}
                 <Link href={`/dashboard/chatbots/${b.id}/diagnostics`}>Diagnostics</Link>
                 <button onClick={() => openWidgetSettings(b)}>Widget settings</button>
                 <button className="danger" onClick={() => remove(b)}>

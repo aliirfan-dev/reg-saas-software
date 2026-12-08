@@ -2,7 +2,11 @@ import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Playground from './playground';
-export default async function PlaygroundPage() {
+export default async function PlaygroundPage({
+  searchParams
+}: {
+  searchParams: Promise<{ chatbot?: string }>;
+}) {
   const cookie = (await cookies()).toString(),
     api = process.env.API_BASE_URL;
   const me = await fetch(`${api}/v1/me`, { headers: { cookie }, cache: 'no-store' });
@@ -24,7 +28,11 @@ export default async function PlaygroundPage() {
         section="Studio"
         icon="playground"
       />
-      <Playground tenantId={tenantId} bots={(await bots.json()) as never[]} />
+      <Playground
+        preferredBot={(await searchParams).chatbot ?? ''}
+        tenantId={tenantId}
+        bots={(await bots.json()) as never[]}
+      />
     </main>
   );
 }

@@ -9,8 +9,20 @@ type Result = {
   answer: string | null;
   sources: { documentId: string; chunkId: string; filename: string; distance: number }[];
 };
-export default function Playground({ tenantId, bots }: { tenantId: string; bots: Bot[] }) {
-  const [bot, setBot] = useState(bots.find((b) => b.is_active)?.id ?? ''),
+export default function Playground({
+  tenantId,
+  bots,
+  preferredBot
+}: {
+  tenantId: string;
+  bots: Bot[];
+  preferredBot?: string;
+}) {
+  const [bot, setBot] = useState(
+      preferredBot
+        ? (bots.find((b) => b.id === preferredBot && b.is_active)?.id ?? '')
+        : (bots.find((b) => b.is_active)?.id ?? '')
+    ),
     [question, setQuestion] = useState(''),
     [result, setResult] = useState<Result | null>(null),
     [message, setMessage] = useState(''),

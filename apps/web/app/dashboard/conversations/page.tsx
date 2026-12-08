@@ -97,6 +97,9 @@ export default async function Conversations({
         <section className="panel conversation-detail">
           <p className="eyebrow">{selected.chatbot_name}</p>
           <h2>Message history</h2>
+          <Link href={'/dashboard/support?tenant=' + tenantId + '&conversation=' + selected.id}>
+            Open a support case for this conversation
+          </Link>
           {selected.messages.map((message) => (
             <article className={`message ${message.role}`} key={message.id}>
               <b>{message.role === 'assistant' ? 'Assistant' : 'Visitor'}</b>

@@ -6,7 +6,7 @@ const reply = (body: unknown, status = 200) =>
 const failure = (error: string, status: number) => reply({ error }, status);
 const statuses = ['open', 'in_progress', 'waiting_for_customer', 'escalated', 'resolved', 'closed'];
 const fields =
-  'id,subject,description,category,status,priority,department,assigned_to,triage_revision,created_at,updated_at';
+  'id,subject,description,conversation_id,category,status,priority,department,assigned_to,triage_revision,created_at,updated_at';
 
 export async function handleSupport(
   client: ScopedClient,
@@ -81,10 +81,24 @@ export async function handleSupport(
       !['technical', 'billing', 'privacy', 'other'].includes(category)
     )
       return failure('INVALID_INPUT', 400);
+    const conversation = v.conversationId ?? null;
+    if (conversation !== null) {
+      if (typeof conversation !== 'string' || !uuidPattern.test(conversation))
+        return failure('INVALID_CONVERSATION', 400);
+      if (
+        !(
+          await client.query(
+            'SELECT id FROM conversations WHERE id=$1 AND tenant_id=app_tenant_id() FOR KEY SHARE',
+            [conversation]
+          )
+        ).rows.length
+      )
+        return failure('NOT_FOUND', 404);
+    }
     const inserted = await client.query(
-      'INSERT INTO support_tickets(tenant_id,opened_by,request_id,subject,description,category) VALUES(app_tenant_id(),$1,$2,$3,$4,$5) ON CONFLICT(tenant_id,opened_by,request_id) DO NOTHING RETURNING ' +
+      'INSERT INTO support_tickets(tenant_id,opened_by,request_id,subject,description,category,conversation_id) VALUES(app_tenant_id(),$1,$2,$3,$4,$5,$6) ON CONFLICT(tenant_id,opened_by,request_id) DO NOTHING RETURNING ' +
         fields,
-      [user, key, subject, description, category]
+      [user, key, subject, description, category, conversation]
     );
     if (inserted.rows[0]) {
       await audit('support.opened', inserted.rows[0].id);
@@ -101,7 +115,8 @@ export async function handleSupport(
     return prior &&
       prior.subject === subject &&
       prior.description === description &&
-      prior.category === category
+      prior.category === category &&
+      prior.conversation_id === conversation
       ? reply(prior)
       : failure('IDEMPOTENCY_CONFLICT', 409);
   }

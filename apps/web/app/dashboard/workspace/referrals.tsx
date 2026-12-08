@@ -3,9 +3,11 @@ import { useState } from 'react';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 export default function Referrals({
   tenant,
+  suggested,
   summary
 }: {
   tenant: string;
+  suggested?: string | undefined;
   summary: { code: string | null; attributed: boolean; referred: number };
 }) {
   const [code, setCode] = useState(summary.code),
@@ -37,14 +39,32 @@ export default function Referrals({
     }
   }
   return (
-    <details className="panel">
+    <details className="panel" open={suggested && !attributed ? true : undefined}>
       <summary>Workspace referrals</summary>
       <p>{summary.referred} workspaces have used your referral code.</p>
       {code ? (
-        <label>
-          Your shareable referral code
-          <input readOnly value={code} onFocus={(e) => e.currentTarget.select()} />
-        </label>
+        <>
+          <label>
+            Your shareable referral code
+            <input readOnly value={code} onFocus={(e) => e.currentTarget.select()} />
+          </label>
+          <a href={'/register#ref=' + code}>Registration link</a>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(
+                  window.location.origin + '/register#ref=' + code
+                );
+                setNotice('Registration link copied.');
+              } catch {
+                setNotice('Use the Registration link above to copy the address.');
+              }
+            }}
+          >
+            Copy registration link
+          </button>
+        </>
       ) : (
         <button disabled={busy} onClick={() => void update('issue', {})}>
           Create referral code
@@ -63,7 +83,7 @@ export default function Referrals({
         >
           <label>
             Referred by another workspace? Enter their code
-            <input required name="code" maxLength={36} />
+            <input required name="code" maxLength={36} defaultValue={suggested ?? ''} />
           </label>
           <label>
             <input type="checkbox" required name="consent" />I agree to record this workspace’s

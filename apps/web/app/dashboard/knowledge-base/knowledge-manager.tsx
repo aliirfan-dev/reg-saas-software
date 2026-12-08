@@ -107,17 +107,40 @@ export default function KnowledgeManager({
     const name = prompt('Knowledge source name', source.name)?.trim();
     if (!name || name === source.name) return;
     try {
-      await call(`knowledge-sources/${source.id}`, 'PATCH', { name, chatbotId: source.chatbot_id });
+      await call(`knowledge-sources/${source.id}`, 'PATCH', { name });
       setMessage('Knowledge source renamed.');
       await refresh();
     } catch {
       setMessage('Unable to rename knowledge source.');
     }
   }
+  async function assignSource(source: Source, chatbotId: string) {
+    if (
+      !confirm(
+        chatbotId
+          ? 'Move this source to the selected assistant?'
+          : 'Make this source available to every assistant in the workspace?'
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      const result = await call('knowledge-sources/' + source.id, 'PATCH', {
+        name: source.name,
+        chatbotId: chatbotId || null
+      });
+      setSources((rows) => rows.map((s) => (s.id === source.id ? { ...s, ...result } : s)));
+      setMessage('Knowledge assignment saved.');
+    } catch {
+      setMessage('Unable to change the knowledge assignment.');
+    } finally {
+      setBusy(false);
+    }
+  }
   async function deleteSource(source: Source) {
     if (
       !confirm(
-        `Delete knowledge source "${source.name}"? Documents remain private but become shared tenant knowledge.`
+        `Delete knowledge source "${source.name}"? Its documents will no longer be available for retrieval.`
       )
     )
       return;
@@ -199,6 +222,21 @@ export default function KnowledgeManager({
                   </small>
                 </span>
                 <section className="actions">
+                  <label>
+                    Assistant access
+                    <select
+                      value={s.chatbot_id ?? ''}
+                      disabled={busy}
+                      onChange={(e) => void assignSource(s, e.target.value)}
+                    >
+                      <option value="">Workspace assistants</option>
+                      {bots.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <button className="secondary" onClick={() => renameSource(s)}>
                     Rename
                   </button>
