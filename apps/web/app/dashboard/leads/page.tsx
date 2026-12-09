@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
+import Link from 'next/link';
 import LeadsManager from './manager';
 export default async function Leads() {
   const cookie = (await cookies()).toString(),
@@ -14,5 +15,10 @@ export default async function Leads() {
     cache: 'no-store'
   });
   if (!r.ok) return <main className="state">Unable to load leads.</main>;
-  return <LeadsManager tenantId={tenantId} initialLeads={await r.json()} />;
+  return (
+    <>
+      <LeadsManager tenantId={tenantId} initialLeads={await r.json()} />
+      <Link href="/dashboard/demos">Prospect demos</Link>
+    </>
+  );
 }

@@ -1,0 +1,177 @@
+import { z } from 'zod';
+import type { Database, ScopedClient, TenantScope } from '@rag/database';
+const rules = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('agent'),
+    bot: z.uuid(),
+    context: z.enum(['question', 'previous'])
+  }),
+  z.strictObject({
+    kind: z.literal('branch'),
+    contains: z.string().min(1).max(120),
+    otherwise: z.number().int().positive()
+  }),
+  z.strictObject({ kind: z.literal('approval') }),
+  z.strictObject({ kind: z.literal('delay'), seconds: z.number().int().min(1).max(3600) }),
+  z.strictObject({ kind: z.literal('finish') })
+]);
+export type Step = z.infer<typeof rules>;
+const definition = z
+  .strictObject({
+    id: z.uuid().optional(),
+    expected: z.number().int().nonnegative(),
+    name: z.string().trim().min(1).max(100),
+    trigger: z.enum(['manual', 'interval', 'support.opened']),
+    minutes: z.number().int().min(15).max(43200).optional(),
+    steps: z.array(rules).min(1).max(12)
+  })
+  .superRefine((v, c) => {
+    if (
+      v.steps.at(-1)?.kind !== 'finish' ||
+      (v.trigger === 'interval') !== (v.minutes !== undefined) ||
+      v.steps.some(
+        (s, i) => s.kind === 'branch' && (s.otherwise <= i || s.otherwise >= v.steps.length)
+      ) ||
+      new Set(v.steps.filter((s) => s.kind === 'agent').map((s) => s.bot)).size !==
+        v.steps.filter((s) => s.kind === 'agent').length
+    )
+      c.addIssue({ code: 'custom', message: 'Invalid execution graph' });
+  });
+const json = (v: unknown, status = 200) =>
+  Response.json(v, { status, headers: { 'cache-control': 'no-store' } });
+const bad = (status = 400) =>
+  json(
+    {
+      error: status === 409 ? 'WORKFLOW_CONFLICT' : status === 404 ? 'NOT_FOUND' : 'INVALID_INPUT'
+    },
+    status
+  );
+const lock = (c: ScopedClient) =>
+  c.query("SELECT pg_advisory_xact_lock(hashtextextended('workflow:'||app_tenant_id()::text,0))");
+export const capacity =
+  "(SELECT count(*) FROM agent_runs WHERE tenant_id=app_tenant_id() AND state IN('queued','calling','approval'))<32";
+async function audit(c: ScopedClient, id: string, event: string) {
+  await c.query(
+    "INSERT INTO audit_logs(tenant_id,actor_user_id,action,target_type,target_id) VALUES(app_tenant_id(),app_user_id(),$1,'workflow',$2)",
+    [event, id]
+  );
+}
+export async function workflows(db: Database, scope: TenantScope, op: string, body: unknown) {
+  return db.withTenantScope(scope, async (c) => {
+    if (op === 'list') {
+      const flows = await c.query(
+        'SELECT w.id,w.name,w.revision,w.state,w.trigger_kind,w.interval_minutes,v.steps FROM agent_workflows w JOIN agent_workflow_versions v ON (v.tenant_id,v.workflow_id,v.revision)=(w.tenant_id,w.id,w.revision) WHERE w.tenant_id=app_tenant_id() ORDER BY name LIMIT 100'
+      );
+      const bots = await c.query(
+        'SELECT id,name,is_active,allow_workflow_rag FROM chatbots WHERE tenant_id=app_tenant_id() ORDER BY name'
+      );
+      const runs = await c.query(
+        "SELECT r.id,w.name,r.state,r.step,r.error,r.result,r.created_at,(SELECT jsonb_agg(jsonb_build_object('step',s.step,'kind',s.kind,'detail',s.detail) ORDER BY step) FROM agent_run_steps s WHERE s.tenant_id=r.tenant_id AND s.run_id=r.id) AS history FROM agent_runs r JOIN agent_workflows w ON w.tenant_id=r.tenant_id AND w.id=r.workflow_id WHERE r.tenant_id=app_tenant_id() ORDER BY r.created_at DESC LIMIT 30"
+      );
+      return json({ flows: flows.rows, bots: bots.rows, runs: runs.rows });
+    }
+    await lock(c);
+    if (op === 'save') {
+      const input = definition.safeParse(body);
+      if (!input.success) return bad();
+      const v = input.data;
+      for (const step of v.steps) {
+        if (
+          step.kind === 'agent' &&
+          !(
+            await c.query(
+              'SELECT id FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1 AND allow_workflow_rag AND is_active',
+              [step.bot]
+            )
+          ).rows.length
+        )
+          return bad();
+      }
+      const params = [v.name, v.trigger, v.minutes ?? null];
+      const result = v.id
+        ? await c.query(
+            "UPDATE agent_workflows SET name=$1,trigger_kind=$2,interval_minutes=$3,state='paused',next_at=NULL,revision=revision+1 WHERE id=$4 AND tenant_id=app_tenant_id() AND revision=$5 AND state<>'archived' RETURNING id,revision",
+            [...params, v.id, v.expected]
+          )
+        : v.expected === 0
+          ? await c.query(
+              "INSERT INTO agent_workflows(tenant_id,owner_id,name,trigger_kind,interval_minutes,state,revision) SELECT app_tenant_id(),app_user_id(),$1,$2,$3,'paused',1 WHERE (SELECT count(*) FROM agent_workflows WHERE tenant_id=app_tenant_id())<100 RETURNING id,revision",
+              params
+            )
+          : { rows: [] };
+      const row = result.rows[0];
+      if (!row) return bad(409);
+      await c.query(
+        'INSERT INTO agent_workflow_versions(tenant_id,workflow_id,revision,steps) VALUES(app_tenant_id(),$1,$2,$3)',
+        [row.id, row.revision, JSON.stringify(v.steps)]
+      );
+      await audit(c, row.id, 'workflow.saved');
+      return json(row, 201);
+    }
+    if (op === 'access') {
+      const v = z.strictObject({ id: z.uuid(), allow: z.boolean() }).safeParse(body);
+      if (!v.success) return bad();
+      const r = await c.query(
+        'UPDATE chatbots SET allow_workflow_rag=$2 WHERE tenant_id=app_tenant_id() AND id=$1 RETURNING id',
+        [v.data.id, v.data.allow]
+      );
+      if (!r.rows.length) return bad(404);
+      await audit(c, v.data.id, v.data.allow ? 'workflow.rag_allowed' : 'workflow.rag_revoked');
+      return json({ ok: true });
+    }
+    if (op === 'run') {
+      const v = z
+        .strictObject({
+          id: z.uuid(),
+          requestId: z.uuid(),
+          question: z.string().trim().min(1).max(2000)
+        })
+        .safeParse(body);
+      if (!v.success) return bad();
+      const prior = (
+        await c.query(
+          'SELECT id,input FROM agent_runs WHERE tenant_id=app_tenant_id() AND workflow_id=$1 AND request_key=$2',
+          [v.data.id, v.data.requestId]
+        )
+      ).rows[0];
+      if (prior) return prior.input === v.data.question ? json({ id: prior.id }) : bad(409);
+      const r = await c.query(
+        "INSERT INTO agent_runs(tenant_id,workflow_id,revision,request_key,input,actor_id) SELECT tenant_id,id,revision,$2,$3,app_user_id() FROM agent_workflows WHERE tenant_id=app_tenant_id() AND id=$1 AND state='active' AND " +
+          capacity +
+          ' RETURNING id',
+        [v.data.id, v.data.requestId, v.data.question]
+      );
+      if (!r.rows.length) return bad(409);
+      await audit(c, r.rows[0]!.id, 'workflow.submitted');
+      return json(r.rows[0], 201);
+    }
+    const v = z
+      .strictObject({
+        id: z.uuid(),
+        action: z.enum(['active', 'paused', 'archived', 'cancel', 'approve'])
+      })
+      .safeParse(body);
+    if (!v.success) return bad();
+    const { id, action } = v.data;
+    const result =
+      action === 'cancel' || action === 'approve'
+        ? await c.query(
+            action === 'cancel'
+              ? "UPDATE agent_runs SET state='cancelled' WHERE id=$1 AND tenant_id=app_tenant_id() AND state IN('calling','queued','approval') RETURNING id"
+              : "UPDATE agent_runs SET state='queued',step=step+1,next_at=now() WHERE id=$1 AND tenant_id=app_tenant_id() AND state='approval' AND deadline>now() RETURNING id",
+            [id]
+          )
+        : await c.query(
+            "UPDATE agent_workflows SET state=$2,next_at=CASE WHEN $2='active' AND trigger_kind='interval' THEN now()+interval_minutes*interval '1 minute' END WHERE id=$1 AND tenant_id=app_tenant_id() AND state<>'archived' RETURNING id",
+            [id, action]
+          );
+    if (!result.rows.length) return bad(409);
+    if (action === 'archived')
+      await c.query(
+        "UPDATE agent_runs SET state='cancelled' WHERE tenant_id=app_tenant_id() AND workflow_id=$1 AND state IN('queued','calling','approval')",
+        [id]
+      );
+    await audit(c, id, 'workflow.' + action);
+    return json({ id });
+  });
+}

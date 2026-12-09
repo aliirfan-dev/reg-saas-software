@@ -10,6 +10,8 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "events:tick": "tsx apps/api/src/run-events.ts",
+    "workflows:tick": "tsx apps/api/src/run-workflows.ts",
     "billing:tick": "tsx apps/api/src/billing/run-schedule.ts",
     "db:migrate": "tsx packages/database/src/migrate.ts",
     "release:check": "tsx scripts/release-check.ts",

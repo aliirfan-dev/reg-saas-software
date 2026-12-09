@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDatabase, type Database } from '@rag/database';
 import { hashPassword, hashToken } from '@rag/security';
+import { consumeEvent, deliverOne } from './event-delivery.js';
+import { workflows } from './workflows.js';
+import { tickTenant } from './workflow-runtime.js';
+import { handleDemos } from './prospect-demos.js';
 import { RagService } from './rag-service.js';
 import { AuthenticationService } from './auth.js';
 import { DevelopmentMailAdapter, MembershipService } from './memberships.js';
@@ -57,6 +61,266 @@ live('HTTP security integration', () => {
       });
   });
   afterAll(async () => db.close());
+  it('fences webhook leases, checks consented owner scope, rotates keys and consumes signed deliveries once', async () => {
+    const auth = new AuthenticationService(db);
+    const session = (await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Hook owner'
+    ))!;
+    const p = (await auth.principal(session.token))!,
+      workspace = [...p.memberships.keys()][0]!,
+      scope = { tenantId: workspace, userId: p.userId };
+    const call = (op = '', body?: unknown, id = workspace) =>
+      handler(
+        request('/v1/tenants/' + id + '/webhooks' + (op ? '/' + op : ''), {
+          method: op ? 'POST' : 'GET',
+          headers: {
+            cookie: 'session=' + session.token + '; csrf=hook',
+            'x-csrf-token': 'hook',
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify(body)
+        })
+      );
+    expect((await call('', undefined, other)).status).toBe(403);
+    const sub = { endpoint: 'https://example.com/events', event: 'support.opened' };
+    expect((await call('subscribe', { ...sub, endpoint: 'https://127.0.0.1' })).status).toBe(400);
+    const r = await call('subscribe', sub);
+    expect(r.status).toBe(200);
+    const { id, signingKey } = await r.json();
+    expect(typeof signingKey).toBe('string');
+    expect((await call('subscribe', sub)).status).toBe(409);
+    const sql = (q: string) => db.withTenantScope(scope, (c) => c.query(q));
+    await sql(
+      "INSERT INTO audit_logs(tenant_id,action,target_type,target_id) VALUES(app_tenant_id(),'support.opened','ticket',gen_random_uuid())"
+    );
+    const list = async () => (await call()).json();
+    const info = await list();
+    expect(info.subscriptions[0]).not.toHaveProperty('encrypted_key');
+    expect(info.subscriptions[0]).not.toHaveProperty('signingKey');
+    const delivery = info.deliveries[0].id;
+    expect(
+      (
+        await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+          c.query('SELECT id FROM webhook_deliveries WHERE id=$1', [delivery])
+        )
+      ).rows
+    ).toHaveLength(0);
+    await call('disable', { id });
+    const fail = vi.fn(async () => 503);
+    await deliverOne(db, workspace, fail);
+    expect(fail).not.toHaveBeenCalled();
+    await call('enable', { id });
+    await Promise.all([deliverOne(db, workspace, fail), deliverOne(db, workspace, fail)]);
+    expect(fail).toHaveBeenCalledTimes(1);
+    expect((await list()).deliveries[0]).toMatchObject({ state: 'pending', last_status: 503 });
+    await sql(
+      "UPDATE webhook_deliveries SET state='sending',lease=gen_random_uuid(),attempts=4,next_at=now()-interval '1 minute' WHERE tenant_id=app_tenant_id()"
+    );
+    await deliverOne(db, workspace, fail);
+    expect((await list()).deliveries[0].state).toBe('dead');
+    const next = (await (await call('rotate', { id })).json()).signingKey;
+    expect((await call('replay', { id: delivery })).status).toBe(200);
+    let raw = '',
+      h = new Headers();
+    await deliverOne(db, workspace, async (_, body, headers) => {
+      raw = body;
+      h = new Headers(headers);
+      return 204;
+    });
+    expect((await list()).deliveries[0].state).toBe('delivered');
+    const apply = vi.fn(async () => {});
+    const consume = (key = next, text = raw, now = Date.now(), tenantScope = scope, fn = apply) =>
+      db.withTenantScope(tenantScope, (c) => consumeEvent(c, id, key, 2, h, text, fn, now));
+    await expect(consume(signingKey)).rejects.toThrow('INVALID_EVENT_SIGNATURE');
+    await expect(consume(next, raw + ' ')).rejects.toThrow('INVALID_EVENT_SIGNATURE');
+    await expect(consume(next, raw, Date.now() + 310000)).rejects.toThrow(
+      'INVALID_EVENT_SIGNATURE'
+    );
+    await expect(
+      consume(next, raw, Date.now(), { tenantId: tenant, userId: owner })
+    ).rejects.toThrow('EVENT_CONFLICT');
+    apply.mockRejectedValueOnce(new Error('rollback'));
+    await expect(consume()).rejects.toThrow('rollback');
+    expect((await Promise.all([consume(), consume()])).sort()).toEqual(['applied', 'duplicate']);
+    expect(apply).toHaveBeenCalledTimes(2);
+  });
+
+  it('executes a versioned specialist chain with explicit permission, approval, branch and recovery', async () => {
+    const auth = new AuthenticationService(db);
+    const session = await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Automation owner'
+    );
+    const p = (await auth.principal(session!.token))!,
+      workspace = [...p.memberships.keys()][0]!,
+      scope = { tenantId: workspace, userId: p.userId };
+    const bots = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const bot of bots)
+      await db.withTenantScope(scope, (c) =>
+        c.query(
+          "INSERT INTO chatbots(id,tenant_id,name,is_active) VALUES($1,app_tenant_id(),'Specialist',true)",
+          [bot]
+        )
+      );
+    const call = (op: string, body: unknown) => workflows(db, scope, op, body);
+    const definition = {
+      name: 'Route support',
+      expected: 0,
+      trigger: 'support.opened',
+      steps: [
+        { kind: 'branch', contains: 'review', otherwise: 4 },
+        { kind: 'agent', bot: bots[0], context: 'question' },
+        { kind: 'approval' },
+        { kind: 'agent', bot: bots[1], context: 'previous' },
+        { kind: 'finish' }
+      ]
+    };
+    expect((await call('save', definition)).status).toBe(400);
+    for (const id of bots) expect((await call('access', { id, allow: true })).status).toBe(200);
+    expect(
+      (
+        await call('save', {
+          ...definition,
+          steps: [{ kind: 'branch', contains: 'x', otherwise: 0 }, { kind: 'finish' }]
+        })
+      ).status
+    ).toBe(400);
+    const flow = await (await call('save', definition)).json();
+    expect(flow.revision).toBe(1);
+    expect((await call('manage', { id: flow.id, action: 'active' })).status).toBe(200);
+    const key = crypto.randomUUID(),
+      payload = { id: flow.id, requestId: key, question: 'please review' };
+    const runs = await Promise.all([call('run', payload), call('run', payload)]);
+    const ids = await Promise.all(runs.map((r) => r.json()));
+    expect(ids[0].id).toBe(ids[1].id);
+    const runId = ids[0].id;
+    const rag = {
+      answer: vi.fn(async (q: { question: string }) => ({
+        status: 'answered' as const,
+        answer: q.question.includes('review') ? 'Fixture answer' : 'Other fixture answer',
+        sources: []
+      }))
+    };
+    const tick = () => tickTenant(db, workspace, rag);
+    const state = async (id: string) =>
+      (
+        await db.withTenantScope(scope, (c) =>
+          c.query('SELECT state,error FROM agent_runs WHERE id=$1', [id])
+        )
+      ).rows[0];
+    await tick();
+    await tick();
+    await tick();
+    expect((await state(runId))?.state).toBe('approval');
+    expect(rag.answer.mock.calls).toHaveLength(1);
+    expect(
+      (
+        await workflows(db, { tenantId: other, userId: owner }, 'manage', {
+          id: runId,
+          action: 'approve'
+        })
+      ).status
+    ).toBe(409);
+    await call('manage', { id: runId, action: 'approve' });
+    await tick();
+    await tick();
+    expect((await state(runId))?.state).toBe('done');
+    expect(rag.answer.mock.calls[1]?.[0].question).toContain(
+      'Prior specialist response:\nFixture answer'
+    );
+    await db.withTenantScope(scope, (c) =>
+      c.query(
+        "INSERT INTO support_tickets(tenant_id,opened_by,request_id,subject,description,category) VALUES(app_tenant_id(),app_user_id(),gen_random_uuid(),'unrelated','topic','technical')"
+      )
+    );
+    await tick();
+    await tick();
+    expect(rag.answer.mock.calls).toHaveLength(2);
+    const stalled = await (
+      await call('run', { ...payload, requestId: crypto.randomUUID() })
+    ).json();
+    await db.withTenantScope(scope, (c) =>
+      c.query(
+        "UPDATE agent_runs SET state='calling',next_at=now()-interval '1 minute' WHERE id=$1",
+        [stalled.id]
+      )
+    );
+    await tick();
+    expect(await state(stalled.id)).toMatchObject({
+      state: 'failed',
+      error: 'CALL_OUTCOME_UNKNOWN'
+    });
+    const last = await (await call('run', { ...payload, requestId: crypto.randomUUID() })).json();
+    await call('manage', { id: last.id, action: 'cancel' });
+    await tick();
+    expect((await state(last.id))?.state).toBe('cancelled');
+  }, 30000);
+  it('isolates demo previews and atomically converts a verified prospect exactly once', async () => {
+    const auth = new AuthenticationService(db);
+    const email = crypto.randomUUID() + '@example.invalid';
+    const signup = await auth.register(email, crypto.randomUUID(), 'Demo recipient');
+    const recipient = (await auth.principal(signup!.token))!;
+    const recipientTenant = [...recipient.memberships.keys()][0]!;
+    const creator = { tenantId: tenant, userId: owner },
+      target = { tenantId: recipientTenant, userId: recipient.userId };
+    const lead = (
+      await db.withTenantScope(creator, (c) =>
+        c.query(
+          'INSERT INTO leads(tenant_id,email,consented_at) VALUES(app_tenant_id(),$1,now()) RETURNING id',
+          [email]
+        )
+      )
+    ).rows[0]!.id;
+    const create = { leadId: lead, website: 'https://example.com', consent: true, days: 2 };
+    const allowance = async () => {};
+    const read = async () => ({ title: 'Example studio', url: 'https://example.com/' });
+    expect((await handleDemos(db, target, 'create', create, allowance, read)).status).toBe(404);
+    const issue = async () => {
+      const result = await handleDemos(db, creator, 'create', create, allowance, read);
+      expect(result.status).toBe(201);
+      return result.json();
+    };
+    const demo = await issue(),
+      redeem = (action: string, code = demo.code, limit = allowance) =>
+        handleDemos(db, target, 'offer', { action, code }, limit);
+    expect((await redeem('preview')).status).toBe(404);
+    await db.withTenantScope(target, (c) =>
+      c.query(
+        'INSERT INTO workspace_email_verification(tenant_id,user_id,email,challenge_id,expires_at,verified_at) VALUES(app_tenant_id(),app_user_id(),$1,gen_random_uuid(),now(),now())',
+        [email]
+      )
+    );
+    expect((await (await redeem('preview')).json()).title).toBe('Example studio');
+    await expect(
+      redeem('convert', demo.code, async () => {
+        throw new Error('quota');
+      })
+    ).rejects.toThrow('quota');
+    expect((await (await redeem('preview')).json()).converted).toBe(false);
+    const both = await Promise.all([redeem('convert'), redeem('convert')]);
+    expect(both.map((r) => r.status)).toEqual([200, 200]);
+    const bots = await db.withTenantScope(target, (c) =>
+      c.query('SELECT is_active,welcome_message FROM chatbots WHERE id=$1', [demo.id])
+    );
+    expect(bots.rows).toEqual([{ is_active: false, welcome_message: 'Ask about Example studio.' }]);
+    expect(
+      (await handleDemos(db, target, 'manage', { id: demo.id, action: 'revoke' }, allowance)).status
+    ).toBe(404);
+    const expired = await issue();
+    await db.withTenantScope(creator, (c) =>
+      c.query("UPDATE prospect_demos SET expires_at=now()-interval '1 minute' WHERE id=$1", [
+        expired.id
+      ])
+    );
+    expect((await redeem('convert', expired.code)).status).toBe(404);
+    expect(
+      (await handleDemos(db, creator, 'manage', { id: expired.id, action: 'purge' }, allowance))
+        .status
+    ).toBe(200);
+  });
   it('links cases to workspace conversations, deduplicates retries and preserves cases after transcript removal', async () => {
     const session = await new AuthenticationService(db).login(
       'http-owner@example.invalid',

@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -34,6 +35,9 @@ export default async function Chatbots() {
         section="Studio"
         icon="chatbots"
       />
+      {user.memberships[0]?.role === 'client_owner' && (
+        <Link href="/dashboard/workflows">Workflow studio</Link>
+      )}
       <BotManager
         tenantId={tenantId}
         canPublish={user.memberships[0]?.role === 'client_owner'}

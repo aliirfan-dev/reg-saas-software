@@ -1,3 +1,6 @@
+import { eventSettings } from './event-delivery.js';
+import { workflows } from './workflows.js';
+import { handleDemos } from './prospect-demos.js';
 import { customerHealth } from './customer-health.js';
 import { publishedArticles, editArticles } from './product-knowledge.js';
 import { referrals } from './referrals.js';
@@ -1281,6 +1284,65 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     return s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
       customerProfile(c, r.method, body)
     );
+  }
+  const hooks = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/webhooks(?:\/(subscribe|rotate|disable|enable|replay))?$/
+  );
+  if (hooks) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = hooks[1]!,
+      op = hooks[2] ?? 'list';
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== (op === 'list' ? 'GET' : 'POST'))
+      return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    if (op !== 'list' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('webhooks:' + op + ':' + tenantId, 40))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+      eventSettings(c, op, body)
+    );
+  }
+  const automation = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/workflows(?:\/(save|access|run|manage))?$/
+  );
+  if (automation) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = automation[1]!,
+      op = automation[2] ?? 'list';
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== (op === 'list' ? 'GET' : 'POST'))
+      return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    if (op !== 'list' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('workflows:' + op + ':' + tenantId, 40))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return workflows(s.database, { tenantId, userId: principal.userId }, op, body);
+  }
+  const demos = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/demos(?:\/(create|manage|offer))?$/);
+  if (demos) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = demos[1]!,
+      op = demos[2] ?? 'list';
+    if (
+      !uuidPattern.test(tenantId) ||
+      (!principal.isSuperAdmin && principal.memberships.get(tenantId) !== 'client_owner')
+    )
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== (op === 'list' ? 'GET' : 'POST'))
+      return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    if (op !== 'list' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('demo:' + op + ':' + tenantId, op === 'create' ? 5 : 60))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    try {
+      return await handleDemos(s.database, { tenantId, userId: principal.userId }, op, body, (c) =>
+        enforcePlanLimits(c, [['chatbots', 1]])
+      );
+    } catch (error) {
+      if (error instanceof PlanLimitError)
+        return json({ error: 'PLAN_LIMIT_EXCEEDED', resource: error.resource }, 429);
+      throw error;
+    }
   }
   const revisions = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)\/revisions$/);
   if (revisions && (r.method === 'GET' || r.method === 'POST')) {
