@@ -21,6 +21,7 @@ export function workspaceNavigation(
         links: [
           ['Workspace', '/dashboard/workspace'],
           ['Chatbots', '/dashboard/chatbots'],
+          ['Persistent memory', '/dashboard/memory'],
           ['Knowledge base', '/dashboard/knowledge-base'],
           ['Playground', '/dashboard/playground'],
           ...(!admin ? [['Product knowledge', '/dashboard/product-knowledge'] as const] : []),

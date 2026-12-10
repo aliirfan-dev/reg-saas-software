@@ -407,6 +407,117 @@ live('document worker and RAG integration', () => {
     expect(result).toEqual({ status: 'no_context', answer: null, sources: [] });
   });
 
+  it('uses only enabled, unexpired memories for the current tenant and separates memory references from document citations', async () => {
+    const chatbotId = crypto.randomUUID();
+    const memoryIds: string[] = [];
+    await db.withTenantScope({ tenantId: tenantA, userId: user }, async (c) => {
+      await c.query(
+        "INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES(app_tenant_id(),app_user_id(),'client_owner','active') ON CONFLICT(tenant_id,user_id) DO UPDATE SET status='active'"
+      );
+      await c.query(
+        "INSERT INTO chatbots(id,tenant_id,name,is_active,workspace_memory_enabled,personal_memory_enabled) VALUES($1,app_tenant_id(),'Memory RAG acceptance',true,true,true)",
+        [chatbotId]
+      );
+      for (const [scope, ownerId, title, content] of [
+        ['workspace', null, 'Renewal date', 'The business renewal date is 17 May.'],
+        [
+          'user',
+          user,
+          'Business renewal date response preference',
+          'The owner prefers concise answers about the business renewal date.'
+        ]
+      ] as const) {
+        const row = await c.query<{ id: string }>(
+          "INSERT INTO agent_memories(tenant_id,memory_scope,owner_user_id,chatbot_id,title,content,expires_at,consented_by,created_by) VALUES(app_tenant_id(),$1,$2,$3,$4,$5,now()+interval '30 days',app_user_id(),app_user_id()) RETURNING id",
+          [scope, ownerId, chatbotId, title, content]
+        );
+        memoryIds.push(row.rows[0]!.id);
+      }
+    });
+    const sent: { source: string; text: string }[][] = [];
+    const provider: ProviderRuntime = {
+      embed: async () => ({ vectors: [[0.1, 0.2, 0.3]], inputTokens: 1 }),
+      answer: async (input) => {
+        sent.push(input.context);
+        return { text: 'The renewal is 17 May.', inputTokens: 3, outputTokens: 2 };
+      }
+    };
+    try {
+      const result = await new RagService(db, new FixedResolver(provider)).answer({
+        tenantId: tenantA,
+        userId: user,
+        chatbotId,
+        question: 'When is the business renewal date?'
+      });
+      expect(result.status).toBe('answered');
+      if (result.status !== 'answered') throw new Error('Memory context was not used');
+      expect(result.memorySources).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ title: 'Renewal date', scope: 'workspace' }),
+          expect.objectContaining({
+            title: 'Business renewal date response preference',
+            scope: 'user'
+          })
+        ])
+      );
+      expect(sent[0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: 'Memory: Renewal date',
+            text: 'The business renewal date is 17 May.'
+          }),
+          expect.objectContaining({
+            source: 'Memory: Business renewal date response preference',
+            text: 'The owner prefers concise answers about the business renewal date.'
+          })
+        ])
+      );
+      expect(result.sources).toEqual([]);
+      const otherUser = '56565656-5656-4565-8565-565656565656';
+      const otherUserResult = await new RagService(db, new FixedResolver(provider)).answer({
+        tenantId: tenantA,
+        userId: otherUser,
+        chatbotId,
+        question: 'When is the business renewal date?'
+      });
+      expect(otherUserResult.status).toBe('answered');
+      if (otherUserResult.status !== 'answered')
+        throw new Error('Workspace memory was unavailable');
+      expect(otherUserResult.memorySources).toEqual([
+        expect.objectContaining({ title: 'Renewal date', scope: 'workspace' })
+      ]);
+      await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+        c.query(
+          "UPDATE agent_memories SET created_at=now()-interval '31 days',expires_at=now()-interval '1 minute' WHERE id=ANY($1::uuid[])",
+          [memoryIds]
+        )
+      );
+      expect(
+        await new RagService(db, new FixedResolver(provider)).answer({
+          tenantId: tenantA,
+          userId: user,
+          chatbotId,
+          question: 'When is the business renewal date?'
+        })
+      ).toEqual({ status: 'no_context', answer: null, sources: [] });
+      const invisible = await db.withTenantScope({ tenantId: tenantB, userId: user }, (c) =>
+        c.query('SELECT id FROM agent_memories WHERE id=ANY($1::uuid[])', [memoryIds])
+      );
+      expect(invisible.rows).toEqual([]);
+    } finally {
+      await db.withTenantScope({ tenantId: tenantA, userId: user }, async (c) => {
+        await c.query('DELETE FROM agent_memories WHERE id=ANY($1::uuid[])', [memoryIds]);
+        await c.query(
+          "DELETE FROM audit_logs WHERE target_type='agent_memory' AND target_id=ANY($1::uuid[])",
+          [memoryIds]
+        );
+        await c.query('DELETE FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id()', [
+          chatbotId
+        ]);
+      });
+    }
+  });
+
   it('does not process or retrieve another tenant document', async () => {
     const documentId = await createDocument(tenantB, botB, 'Tenant B confidential handbook.');
     await expect(worker.process(tenantA, user, documentId)).rejects.toThrow('Document not found');

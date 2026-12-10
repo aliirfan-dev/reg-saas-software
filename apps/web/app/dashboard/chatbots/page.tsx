@@ -12,6 +12,8 @@ type Bot = {
   response_style: string;
   public_id: string;
   allowed_domains: string[];
+  workspace_memory_enabled: boolean;
+  personal_memory_enabled: boolean;
   is_active: boolean;
 };
 export default async function Chatbots() {

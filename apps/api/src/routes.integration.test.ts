@@ -648,7 +648,8 @@ live('HTTP security integration', () => {
       answer: vi.fn(async (q: { question: string }) => ({
         status: 'answered' as const,
         answer: q.question.includes('review') ? 'Fixture answer' : 'Other fixture answer',
-        sources: []
+        sources: [],
+        memorySources: []
       }))
     };
     const tick = () => tickTenant(db, workspace, rag);
@@ -1967,6 +1968,157 @@ live('HTTP security integration', () => {
     );
     await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
       c.query('DELETE FROM conversations WHERE id=$1', [conversationId])
+    );
+  });
+  it('manages consented workspace and personal memories only within the authenticated workspace', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const csrf = 'memory-csrf';
+    const headers = {
+      cookie: `session=${session!.token}; csrf=${csrf}`,
+      'x-csrf-token': csrf,
+      'content-type': 'application/json'
+    };
+    const path = `/v1/tenants/${tenant}/memories`;
+    const expiresAt = new Date(Date.now() + 30 * 86400000).toISOString();
+    const create = (scope: string, consent: unknown = true) =>
+      handler(
+        request(path, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            scope,
+            title: 'Renewal date',
+            content: 'The renewal is 17 May.',
+            expiresAt,
+            consent
+          })
+        })
+      );
+    expect((await create('workspace', false)).status).toBe(400);
+    const workspaceCreated = await create('workspace');
+    expect(workspaceCreated.status).toBe(201);
+    const workspaceMemory = await workspaceCreated.json();
+    const workspaceUpdate = await handler(
+      request(`${path}/${workspaceMemory.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          scope: 'workspace',
+          title: 'Renewal date',
+          content: 'The updated renewal is 17 May.',
+          expiresAt,
+          consent: true
+        })
+      })
+    );
+    expect(workspaceUpdate.status).toBe(200);
+    expect((await create('user')).status).toBe(201);
+    const memberId = crypto.randomUUID();
+    await db.query("INSERT INTO users(id,email,password_hash,status) VALUES($1,$2,$3,'active')", [
+      memberId,
+      `${memberId}@example.invalid`,
+      await hashPassword('Memory member secure password')
+    ]);
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query(
+        "INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES(app_tenant_id(),$1,'client_member','active')",
+        [memberId]
+      )
+    );
+    const memberSession = await new AuthenticationService(db).login(
+      `${memberId}@example.invalid`,
+      'Memory member secure password'
+    );
+    const memberHeaders = {
+      cookie: `session=${memberSession!.token}; csrf=${csrf}`,
+      'x-csrf-token': csrf,
+      'content-type': 'application/json'
+    };
+    expect(await handler(request(path, { headers: memberHeaders })).then((r) => r.json())).toEqual(
+      []
+    );
+    expect(
+      (
+        await handler(
+          request(path, {
+            method: 'POST',
+            headers: memberHeaders,
+            body: JSON.stringify({
+              scope: 'workspace',
+              title: 'Unauthorized shared memory',
+              content: 'This should not be shared.',
+              expiresAt,
+              consent: true
+            })
+          })
+        )
+      ).status
+    ).toBe(403);
+    const memberMemory = await handler(
+      request(path, {
+        method: 'POST',
+        headers: memberHeaders,
+        body: JSON.stringify({
+          scope: 'user',
+          title: 'Personal work context',
+          content: 'My project uses a reviewed release process.',
+          expiresAt,
+          consent: true
+        })
+      })
+    );
+    expect(memberMemory.status).toBe(201);
+    const memberMemoryId = (await memberMemory.json()).id as string;
+    expect(
+      (
+        await handler(
+          request(`/v1/tenants/${tenant}/chatbots/${publicBot}`, {
+            method: 'PATCH',
+            headers: memberHeaders,
+            body: JSON.stringify({ workspaceMemoryEnabled: true })
+          })
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await handler(
+          request(`${path}/${memberMemoryId}`, { method: 'DELETE', headers: memberHeaders })
+        )
+      ).status
+    ).toBe(200);
+    await db.query('DELETE FROM users WHERE id=$1', [memberId]);
+    const listed = await handler(request(path, { headers }));
+    const memories = await listed.json();
+    expect(memories).toHaveLength(2);
+    expect(memories.map((memory: { scope: string }) => memory.scope).sort()).toEqual([
+      'user',
+      'workspace'
+    ]);
+    expect(memories[0].consented_at).toBeTruthy();
+    expect((await handler(request(`/v1/tenants/${other}/memories`, { headers }))).status).toBe(403);
+    const settings = await handler(
+      request(`/v1/tenants/${tenant}/chatbots/${publicBot}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ workspaceMemoryEnabled: true })
+      })
+    );
+    expect(await settings.json()).toMatchObject({ workspace_memory_enabled: true });
+    const ids = memories.map((memory: { id: string }) => memory.id);
+    for (const id of ids)
+      expect((await handler(request(`${path}/${id}`, { method: 'DELETE', headers }))).status).toBe(
+        200
+      );
+    await handler(
+      request(`/v1/tenants/${tenant}/chatbots/${publicBot}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ workspaceMemoryEnabled: false })
+      })
     );
   });
   it('rate limits repeated login attempts', async () => {

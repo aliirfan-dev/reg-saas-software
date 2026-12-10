@@ -9,6 +9,7 @@ type Credential = {
   encrypted_secret: Buffer;
   configuration: unknown;
 };
+type RetrievedMemory = { id: string; title: string; content: string; scope: 'workspace' | 'user' };
 type RetrievedChunk = {
   chunk_id: string;
   document_id: string;
@@ -24,6 +25,7 @@ export type RagResponse =
       status: 'answered';
       answer: string;
       sources: { documentId: string; chunkId: string; filename: string; distance: number }[];
+      memorySources: { id: string; title: string; scope: 'workspace' | 'user' }[];
     };
 
 export class RagService {
@@ -33,11 +35,14 @@ export class RagService {
   ) {}
 
   async answer(input: Question): Promise<RagResponse> {
-    const { instructions, chat, embedding } = await this.db.withTenantScope(
-      input,
-      async (client) => {
-        const bot = await client.query<{ instructions: string }>(
-          'SELECT instructions FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active=true',
+    const { instructions, chat, embedding, workspaceMemoryEnabled, personalMemoryEnabled } =
+      await this.db.withTenantScope(input, async (client) => {
+        const bot = await client.query<{
+          instructions: string;
+          workspace_memory_enabled: boolean;
+          personal_memory_enabled: boolean;
+        }>(
+          'SELECT instructions,workspace_memory_enabled,personal_memory_enabled FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active=true',
           [input.chatbotId]
         );
         if (!bot.rows[0]) throw new RagServiceError('CHATBOT_UNAVAILABLE');
@@ -47,9 +52,14 @@ export class RagService {
         if (!chat) throw new RagServiceError('CHAT_PROVIDER_UNCONFIGURED');
         if (!embedding) throw new RagServiceError('EMBEDDING_PROVIDER_UNCONFIGURED');
 
-        return { instructions: bot.rows[0].instructions, chat, embedding };
-      }
-    );
+        return {
+          instructions: bot.rows[0].instructions,
+          chat,
+          embedding,
+          workspaceMemoryEnabled: bot.rows[0].workspace_memory_enabled,
+          personalMemoryEnabled: bot.rows[0].personal_memory_enabled
+        };
+      });
     let queryVector;
     try {
       queryVector = await meteredProviderCall(
@@ -94,9 +104,39 @@ export class RagService {
         ]
       )
     );
-    if (!chunks.rows.length) return { status: 'no_context', answer: null, sources: [] };
+    const memories = await this.db.withTenantScope(input, (client) =>
+      client.query<RetrievedMemory>(
+        `SELECT id,title,content,memory_scope AS scope
+           FROM agent_memories
+          WHERE tenant_id=app_tenant_id() AND expires_at>statement_timestamp()
+            AND (chatbot_id IS NULL OR chatbot_id=$1)
+            AND ((memory_scope='workspace' AND $2::boolean)
+              OR (memory_scope='user' AND owner_user_id=app_user_id() AND $3::boolean))
+            AND to_tsvector('simple',title || ' ' || content) @@ websearch_to_tsquery('simple',$4)
+          ORDER BY ts_rank_cd(to_tsvector('simple',title || ' ' || content),
+                              websearch_to_tsquery('simple',$4)) DESC,updated_at DESC
+          LIMIT 5`,
+        [
+          input.chatbotId,
+          workspaceMemoryEnabled,
+          personalMemoryEnabled,
+          memorySearchQuery(input.question)
+        ]
+      )
+    );
+    if (!chunks.rows.length && !memories.rows.length)
+      return { status: 'no_context', answer: null, sources: [] };
 
-    const context = chunks.rows.map((chunk) => ({ source: chunk.filename, text: chunk.content }));
+    const context = [
+      ...chunks.rows.map((chunk) => ({
+        source: `Document: ${chunk.filename}`,
+        text: chunk.content
+      })),
+      ...memories.rows.map((memory) => ({
+        source: `Memory: ${memory.title}`,
+        text: memory.content
+      }))
+    ];
     // Reserve the UTF-8 size of the serialized prompt, including message framing.
     const promptBytes = Buffer.byteLength(
       JSON.stringify(groundedMessages({ instructions, context, question: input.question }))
@@ -136,6 +176,11 @@ export class RagService {
         chunkId: chunk.chunk_id,
         filename: chunk.filename,
         distance: Number(chunk.distance)
+      })),
+      memorySources: memories.rows.map((memory) => ({
+        id: memory.id,
+        title: memory.title,
+        scope: memory.scope
       }))
     };
   }
@@ -150,6 +195,14 @@ export class RagService {
     );
     return result.rows[0];
   }
+}
+
+function memorySearchQuery(question: string) {
+  const terms = [...new Set(question.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])].slice(
+    0,
+    12
+  );
+  return terms.map((term) => `"${term}"`).join(' OR ');
 }
 
 export class RagServiceError extends Error {

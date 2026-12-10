@@ -3,6 +3,7 @@ const paths: Record<string, string> = {
   workspace: 'M3 7h7l2-3h8v15H3z',
   chatbots: 'M4 5h16v12h-9l-5 4v-4H4z M8 10h2m4 0h2',
   'knowledge-base': 'M4 5l7-2v16l-7 2z M13 3l7 2v16l-7-2z',
+  memory: 'M4 5h16v14H4z M8 9h8m-8 4h5m-9-7V4m14 2V4m-14 16v-2m14 2v-2',
   playground: 'M4 12h3l2-7 4 14 2-9 2 2h3',
   providers: 'M8 3v5m8-5v5 M5 8h14v2a7 7 0 0 1-14 0z M12 17v4',
   conversations: 'M3 4h15v11H8l-4 3v-3H3z M19 9h2v12l-5-3h-5',

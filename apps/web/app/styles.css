@@ -526,6 +526,34 @@ h3 {
 .actions > button {
   width: auto;
 }
+.memory-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+.memory-consent input {
+  width: 1.1rem;
+  min-width: 1.1rem;
+  margin-top: 0.2rem;
+}
+.memory-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.memory-row > div:first-child {
+  min-width: 0;
+  flex: 1 1 24rem;
+}
+.memory-row p {
+  overflow-wrap: anywhere;
+}
+.memory-row h3 {
+  margin: 0;
+}
 .grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
 }

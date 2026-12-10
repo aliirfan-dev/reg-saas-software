@@ -52,18 +52,7 @@ export function logEvent(
     typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
   const diagnostic =
     typeof code === 'string' &&
-    [
-      'ECONNREFUSED',
-      'ECONNRESET',
-      'ETIMEDOUT',
-      '23505',
-      '57014',
-      '53300',
-      '08006',
-      '57P01',
-      '25P03',
-      '55P03'
-    ].includes(code)
+    (/^[0-9A-Z]{5}$/.test(code) || ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(code))
       ? code
       : undefined;
   const line = JSON.stringify({

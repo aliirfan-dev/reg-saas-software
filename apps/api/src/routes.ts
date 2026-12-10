@@ -52,6 +52,7 @@ import { encryptCredential } from '@rag/security';
 import type { DocumentQueue } from './document-queue.js';
 import { RagServiceError, type RagService } from './rag-service.js';
 import { listAudit, listTenants, tenantUsage, uuidPattern } from './admin-directory.js';
+import { createMemory, deleteMemory, listMemories, updateMemory } from './persistent-memory.js';
 
 function validWidgetOrigin(value: string) {
   try {
@@ -753,6 +754,46 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       isSuperAdmin: principal.isSuperAdmin,
       memberships: [...principal.memberships].map(([tenantId, role]) => ({ tenantId, role }))
     });
+  }
+  const memoryCollection = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/memories$/);
+  const memoryItem = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/memories\/([^/]+)$/);
+  if (memoryCollection || memoryItem) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = memoryCollection?.[1] ?? memoryItem?.[1];
+    const memoryId = memoryItem?.[2];
+    const role = tenantId ? principal.memberships.get(tenantId) : undefined;
+    if (!tenantId || !role) return json({ error: 'FORBIDDEN' }, 403);
+    if (memoryId && !uuidPattern.test(memoryId)) return json({ error: 'INVALID_INPUT' }, 400);
+    if (r.method !== 'GET') {
+      if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+      if (await limited('memory:' + tenantId, 30)) return json({ error: 'RATE_LIMITED' }, 429);
+    }
+    const actor = { userId: principal.userId, canManageWorkspace: role === 'client_owner' };
+    try {
+      return await s.database.withTenantScope({ tenantId, userId: principal.userId }, async (c) => {
+        if (r.method === 'GET' && memoryCollection) return json(await listMemories(c, actor));
+        if (r.method === 'POST' && memoryCollection) {
+          const result = await createMemory(c, actor, body);
+          if ('error' in result)
+            return json({ error: result.error }, result.error === 'FORBIDDEN' ? 403 : 400);
+          return json(result.memory, 201);
+        }
+        if (r.method === 'PATCH' && memoryItem) {
+          const result = await updateMemory(c, actor, memoryId!, body);
+          if ('error' in result)
+            return json({ error: result.error }, result.error === 'FORBIDDEN' ? 403 : 404);
+          return json(result.memory);
+        }
+        if (r.method === 'DELETE' && memoryItem)
+          return (await deleteMemory(c, actor, memoryId!))
+            ? json({ deleted: true })
+            : json({ error: 'NOT_FOUND' }, 404);
+        return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+      });
+    } catch (error) {
+      logEvent('error', 'http.failure', { status: 503, error });
+      return json({ error: 'MEMORY_UNAVAILABLE' }, 503);
+    }
   }
   if (r.method === 'GET' && url.pathname === '/v1/admin/overview') {
     if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
@@ -1968,7 +2009,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           await s.database.withTenantScope(access, (c) =>
             c
               .query(
-                'SELECT id, public_id, name, welcome_message, language, instructions, response_style, branding, allowed_domains, is_active, created_at FROM chatbots ORDER BY created_at DESC'
+                'SELECT id, public_id, name, welcome_message, language, instructions, response_style, branding, allowed_domains, workspace_memory_enabled, personal_memory_enabled, is_active, created_at FROM chatbots ORDER BY created_at DESC'
               )
               .then((x) => x.rows)
           )
@@ -1990,7 +2031,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           const result = await s.database.withTenantScope(access, async (c) => {
             await enforcePlanLimits(c, [['chatbots', 1]]);
             return c.query(
-              'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id, public_id, name, welcome_message, language, instructions, response_style, allowed_domains, is_active',
+              'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id, public_id, name, welcome_message, language, instructions, response_style, allowed_domains, workspace_memory_enabled, personal_memory_enabled, is_active',
               [
                 name,
                 v.welcomeMessage?.trim() || 'How can I help you today?',
@@ -2018,7 +2059,21 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           branding?: unknown;
           isActive?: boolean;
           allowedDomains?: string[];
+          workspaceMemoryEnabled?: boolean;
+          personalMemoryEnabled?: boolean;
         };
+        if (
+          (v.workspaceMemoryEnabled !== undefined || v.personalMemoryEnabled !== undefined) &&
+          !principal.isSuperAdmin &&
+          principal.memberships.get(tenantId) !== 'client_owner'
+        )
+          return json({ error: 'FORBIDDEN' }, 403);
+        if (
+          (v.workspaceMemoryEnabled !== undefined &&
+            typeof v.workspaceMemoryEnabled !== 'boolean') ||
+          (v.personalMemoryEnabled !== undefined && typeof v.personalMemoryEnabled !== 'boolean')
+        )
+          return json({ error: 'INVALID_INPUT' }, 400);
         if (
           v.instructions !== undefined &&
           !principal.isSuperAdmin &&
@@ -2044,7 +2099,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           return json({ error: 'INVALID_ALLOWED_DOMAINS' }, 400);
         const updated = await s.database.withTenantScope(access, (c) =>
           c.query(
-            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),allowed_domains=COALESCE($8::jsonb,allowed_domains),updated_at=now() WHERE id=$9 AND tenant_id=app_tenant_id() RETURNING id,public_id,name,is_active,allowed_domains',
+            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),allowed_domains=COALESCE($8::jsonb,allowed_domains),workspace_memory_enabled=COALESCE($9,workspace_memory_enabled),personal_memory_enabled=COALESCE($10,personal_memory_enabled),updated_at=now() WHERE id=$11 AND tenant_id=app_tenant_id() RETURNING id,public_id,name,is_active,allowed_domains,workspace_memory_enabled,personal_memory_enabled',
             [
               v.name?.trim() || null,
               v.welcomeMessage?.trim() || null,
@@ -2054,6 +2109,8 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
               v.branding ?? null,
               v.isActive ?? null,
               v.allowedDomains === undefined ? null : JSON.stringify(v.allowedDomains),
+              v.workspaceMemoryEnabled ?? null,
+              v.personalMemoryEnabled ?? null,
               bot[2]
             ]
           )

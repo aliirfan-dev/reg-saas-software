@@ -14,6 +14,8 @@ type Bot = {
   public_id: string;
   allowed_domains: string[];
   is_active: boolean;
+  workspace_memory_enabled: boolean;
+  personal_memory_enabled: boolean;
 };
 export default function BotManager({
   tenantId,
@@ -85,6 +87,20 @@ export default function BotManager({
       router.refresh();
     } catch {
       setError('Unable to update chatbot.');
+    }
+  }
+  async function toggleMemory(b: Bot, scope: 'workspace' | 'personal') {
+    const field = scope === 'workspace' ? 'workspaceMemoryEnabled' : 'personalMemoryEnabled';
+    try {
+      const updated = await call(`/${b.id}`, 'PATCH', {
+        [field]: !b[scope === 'workspace' ? 'workspace_memory_enabled' : 'personal_memory_enabled']
+      });
+      setBots((rows) => rows.map((item) => (item.id === b.id ? { ...item, ...updated } : item)));
+      setNotice(
+        `${scope === 'workspace' ? 'Workspace' : 'Personal'} memory ${!b[scope === 'workspace' ? 'workspace_memory_enabled' : 'personal_memory_enabled'] ? 'enabled' : 'disabled'} for ${b.name}.`
+      );
+    } catch {
+      setError('Unable to update chatbot memory settings.');
     }
   }
   function openWidgetSettings(b: Bot) {
@@ -193,6 +209,16 @@ export default function BotManager({
                 )}
                 {canPublish && (
                   <Link href={`/dashboard/chatbots/${b.id}/instructions`}>Instructions</Link>
+                )}
+                {canPublish && (
+                  <button onClick={() => void toggleMemory(b, 'workspace')}>
+                    Workspace memory: {b.workspace_memory_enabled ? 'On' : 'Off'}
+                  </button>
+                )}
+                {canPublish && (
+                  <button onClick={() => void toggleMemory(b, 'personal')}>
+                    Personal memory: {b.personal_memory_enabled ? 'On' : 'Off'}
+                  </button>
                 )}
                 <Link href={`/dashboard/chatbots/${b.id}/diagnostics`}>Diagnostics</Link>
                 <button onClick={() => openWidgetSettings(b)}>Widget settings</button>
