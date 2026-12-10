@@ -1,4 +1,6 @@
 import { eventSettings } from './event-delivery.js';
+import { manageMcp, oauth } from './mcp-auth.js';
+import { mcpRequest } from './mcp-server.js';
 import { workflows } from './workflows.js';
 import { handleDemos } from './prospect-demos.js';
 import { customerHealth } from './customer-health.js';
@@ -69,7 +71,7 @@ type Services = {
   memberships: MembershipService;
   limiter: PostgresRateLimiter;
   mail: MailAdapter;
-  config?: Pick<ApiConfig, 'NODE_ENV' | 'APP_BASE_URL'>;
+  config?: Pick<ApiConfig, 'NODE_ENV' | 'APP_BASE_URL'> & { API_BASE_URL?: string };
   database: Database;
   storage?: PrivateObjectStorage | undefined;
   documentQueue?: DocumentQueue | undefined;
@@ -131,6 +133,22 @@ async function enforcePlanLimits(
 
 export async function handleApiRequest(r: Request, s: Services): Promise<Response> {
   const url = new URL(r.url);
+  const api = s.config?.API_BASE_URL ?? url.origin;
+  if (url.pathname.startsWith('/.well-known/') || url.pathname.startsWith('/oauth/')) {
+    const address = r.headers.get('x-forwarded-for') ?? 'local';
+    if (!(await s.limiter.allow(`mcp-oauth:${url.pathname}:${address}`, 120)))
+      return json({ error: 'RATE_LIMITED' }, 429, { 'retry-after': '60' });
+    return oauth(r, s.database, api, s.config?.APP_BASE_URL ?? api, s.auth);
+  }
+  if (url.pathname === '/mcp') {
+    if (
+      await s.limiter
+        .allow(`mcp:${r.headers.get('x-forwarded-for') ?? 'local'}`, 60)
+        .then((ok) => !ok)
+    )
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return mcpRequest(r, s.database, api);
+  }
   const originHeader = r.headers.get('origin');
   if (
     s.config?.NODE_ENV === 'production' &&
@@ -142,7 +160,9 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   let body: unknown = {};
   if (
     !['GET', 'HEAD'].includes(r.method) &&
-    !r.headers.get('content-type')?.includes('multipart/form-data')
+    !r.headers.get('content-type')?.includes('multipart/form-data') &&
+    !url.pathname.startsWith('/oauth/') &&
+    url.pathname !== '/mcp'
   ) {
     const raw = await r.text();
     try {
@@ -477,6 +497,21 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   }
   const token = cookieValue(r.headers.get('cookie') ?? undefined);
   const principal = token ? await s.auth.principal(token) : null;
+  const mcpManage = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/mcp(?:\/(revoke))?$/);
+  if (mcpManage) {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = mcpManage[1]!,
+      operation = mcpManage[2] ?? 'list';
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== (operation === 'list' ? 'GET' : 'POST'))
+      return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    if (operation !== 'list' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('mcp-manage:' + tenantId, 30)) return json({ error: 'RATE_LIMITED' }, 429);
+    return s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+      manageMcp(c, { tenantId, userId: principal.userId }, operation, body, api)
+    );
+  }
   if (r.method === 'GET' && url.pathname === '/v1/admin/operations') {
     if (!principal?.isSuperAdmin) return json({ error: 'FORBIDDEN' }, 403);
     const tenantId = url.searchParams.get('tenant');

@@ -20,8 +20,14 @@ export default function Login() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ email, password })
       });
-      if (r.ok) router.replace('/dashboard');
-      else
+      if (r.ok) {
+        const next = new URLSearchParams(window.location.search).get('next');
+        const destination =
+          next === '/api/mcp/oauth/authorize' || next?.startsWith('/api/mcp/oauth/authorize?')
+            ? next
+            : '/dashboard';
+        router.replace(destination);
+      } else
         setError(
           r.status === 429
             ? 'Too many sign-in attempts. Try again later.'

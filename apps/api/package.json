@@ -5,6 +5,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1161.0",
     "@aws-sdk/credential-provider-http": "3.972.82",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@rag/rag": "workspace:*",
     "bullmq": "5.66.0",
     "ioredis": "5.8.2",

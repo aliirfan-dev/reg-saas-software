@@ -19,7 +19,12 @@ async function forward(r: NextRequest, params: Promise<{ tenantId: string; path:
     cache: 'no-store',
     signal: r.signal
   };
-  if (r.body && !['GET', 'HEAD'].includes(method)) {
+  if (method === 'POST' && path.join('/') === 'mcp/revoke') {
+    const body = await r.text();
+    if (new TextEncoder().encode(body).byteLength > 8192)
+      return NextResponse.json({ error: 'REQUEST_TOO_LARGE' }, { status: 413 });
+    init.body = body;
+  } else if (r.body && !['GET', 'HEAD'].includes(method)) {
     init.body = r.body;
     init.duplex = 'half';
   }

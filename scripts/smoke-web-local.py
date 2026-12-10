@@ -183,7 +183,8 @@ def main():
         for path,title in [("/dashboard/webhooks","Signed webhooks"),("/dashboard/workflows","Workflow studio"),("/dashboard/demos","Prospect demos")]:
             status,html,_=request(path,cookies=cookies)
             assert status==200 and title in html,path
-        print("PASS production Next startup, TLS hostname verification, static JS, protected redirect, API auth, hostile origin rejection, registration, authenticated webhook, workflow and demo screens.")
+        subprocess.run(["node", "scripts/mcp.browser.mjs"], env={**safe, **base, "NODE_EXTRA_CA_CERTS": str(pem), "MCP_BROWSER_SMOKE": "1"}, check=True)
+        print("PASS production Next startup, TLS hostname verification, static JS, protected redirect, API auth, hostile origin rejection, registration, authenticated webhook, workflow demo and MCP browser screens.")
 
 
 if __name__ == "__main__":

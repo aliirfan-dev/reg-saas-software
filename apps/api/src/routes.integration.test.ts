@@ -9,8 +9,8 @@ import { RagService } from './rag-service.js';
 import { AuthenticationService } from './auth.js';
 import { DevelopmentMailAdapter, MembershipService } from './memberships.js';
 import { handleApiRequest } from './routes.js';
+import { authenticateMcp, oauth } from './mcp-auth.js';
 import { PostgresRateLimiter } from './security.js';
-
 const url = process.env.DATABASE_URL;
 const live = url ? describe : describe.skip;
 let db: Database;
@@ -57,10 +57,458 @@ live('HTTP security integration', () => {
         limiter,
         mail,
         database: db,
-        config: { NODE_ENV: 'production', APP_BASE_URL: 'https://trusted.example.test' }
+        config: {
+          NODE_ENV: 'production',
+          APP_BASE_URL: 'https://trusted.example.test',
+          API_BASE_URL: 'https://api.example.test'
+        }
       });
   });
   afterAll(async () => db.close());
+  it('authorizes an MCP client only after owner consent, exchanges PKCE once, reads scoped tools and revokes access', async () => {
+    const auth = new AuthenticationService(db);
+    const session = (await auth.login('http-owner@example.invalid', 'HTTP secure password'))!;
+    const verifier = crypto.randomUUID() + crypto.randomUUID().slice(0, 8);
+    const challenge = Buffer.from(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+    ).toString('base64url');
+    const query = new URLSearchParams({
+      response_type: 'code',
+      client_id: 'rag-local',
+      redirect_uri: 'http://127.0.0.1:8765/callback',
+      resource: 'https://api.example.test/mcp',
+      code_challenge_method: 'S256',
+      code_challenge: challenge,
+      state: 'state-test',
+      scope: 'workspace:read agents:read'
+    });
+    const cookies = `session=${session!.token}; csrf=mcp-test`;
+    const loginRequired = await handler(request('/oauth/authorize?' + query));
+    expect(loginRequired.status).toBe(303);
+    const loginUrl = new URL(loginRequired.headers.get('location')!);
+    expect(loginUrl.pathname).toBe('/login');
+    expect(loginUrl.searchParams.get('next')).toBe('/api/mcp/oauth/authorize?' + query);
+    expect(
+      (await handler(request('/v1/tenants/' + other + '/mcp', { headers: { cookie: cookies } })))
+        .status
+    ).toBe(403);
+    const begin = await handler(
+      request('/oauth/authorize?' + query, { headers: { cookie: cookies } })
+    );
+    expect(begin.status).toBe(200);
+    const html = await begin.text();
+    expect(html).toContain('Approve access');
+    expect(html).toContain('workspace:read');
+    expect(html).toContain('Client:');
+    expect(html).toContain('action="/api/mcp/oauth/authorize?');
+    expect(begin.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(begin.headers.get('content-security-policy')).not.toContain('form-action');
+    const hostileForm = new URLSearchParams();
+    hostileForm.set('csrf', 'mcp-test');
+    hostileForm.set('tenant_id', tenant);
+    hostileForm.set('decision', 'approve');
+    const denied = await handler(
+      request('/oauth/authorize?' + query, {
+        method: 'POST',
+        headers: {
+          cookie: cookies,
+          origin: 'https://evil.example',
+          'content-type': 'application/x-www-form-urlencoded'
+        },
+        body: hostileForm
+      })
+    );
+    expect(denied.status).toBe(403);
+    const form = new URLSearchParams();
+    form.set('csrf', 'mcp-test');
+    form.set('tenant_id', tenant);
+    form.set('decision', 'deny');
+    const deniedByOwner = await handler(
+      request('/oauth/authorize?' + query, {
+        method: 'POST',
+        headers: {
+          cookie: cookies,
+          origin: 'https://trusted.example.test',
+          'content-type': 'application/x-www-form-urlencoded'
+        },
+        body: form
+      })
+    );
+    expect(deniedByOwner.status).toBe(303);
+    const deniedLocation = new URL(deniedByOwner.headers.get('location')!);
+    expect(deniedLocation.searchParams.get('error')).toBe('access_denied');
+    expect(deniedLocation.searchParams.get('iss')).toBe('https://api.example.test');
+    form.set('decision', 'approve');
+    const approved = await handler(
+      request('/oauth/authorize?' + query, {
+        method: 'POST',
+        headers: {
+          cookie: cookies,
+          origin: 'https://trusted.example.test',
+          'content-type': 'application/x-www-form-urlencoded'
+        },
+        body: form
+      })
+    );
+    expect(approved.status).toBe(303);
+    const code = new URL(approved.headers.get('location')!).searchParams.get('code')!;
+    const tokenBody = new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: 'rag-local',
+      code,
+      redirect_uri: 'http://127.0.0.1:8765/callback',
+      code_verifier: verifier,
+      resource: 'https://api.example.test/mcp'
+    });
+    const invalidPkce = new URLSearchParams(tokenBody);
+    invalidPkce.set('code_verifier', 'incorrect-verifier-with-at-least-43-characters-0000');
+    expect(
+      (
+        await handler(
+          request('/oauth/token', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: invalidPkce
+          })
+        )
+      ).status
+    ).toBe(400);
+    const tokenResponse = await handler(
+      request('/oauth/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: tokenBody
+      })
+    );
+    expect(tokenResponse.status).toBe(200);
+    const tokens = await tokenResponse.json();
+    expect(
+      await authenticateMcp(
+        request('/mcp', { headers: { authorization: 'Bearer ' + tokens.access_token } }),
+        db,
+        'https://wrong-resource.example'
+      )
+    ).toBeUndefined();
+    expect(
+      (
+        await handler(
+          request('/oauth/token', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: tokenBody
+          })
+        )
+      ).status
+    ).toBe(400);
+    const anonymousInit = await handler(
+      request('/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream'
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 12,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'anonymous', version: '1' }
+          }
+        })
+      })
+    );
+    expect(anonymousInit.status).toBe(200);
+    const anonymousToolCall = await handler(
+      request('/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream'
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 14,
+          method: 'tools/call',
+          params: { name: 'workspace_overview', arguments: {} }
+        })
+      })
+    );
+    expect(JSON.stringify(await anonymousToolCall.json())).toContain('mcp/www_authenticate');
+    const malformed = await handler(
+      request('/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream'
+        },
+        body: '{broken json'
+      })
+    );
+    expect(malformed.status).toBe(400);
+    const rpc = (method: string, params: unknown, id = 1) =>
+      handler(
+        request('/mcp', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + tokens.access_token,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream'
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method, params })
+        })
+      );
+    const init = await rpc('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'test-client', version: '1' }
+    });
+    expect(init.status).toBe(200);
+    const tools = await rpc('tools/list', {});
+    const toolList = JSON.stringify(await tools.json());
+    expect(toolList).toContain('workspace_overview');
+    expect(toolList).toContain('securitySchemes');
+    const insufficient = await rpc(
+      'tools/call',
+      {
+        name: 'create_workflow_draft',
+        arguments: { name: 'Must not write', trigger: 'manual', steps: [{ type: 'message' }] }
+      },
+      7
+    );
+    expect(JSON.stringify(await insufficient.json())).toContain('mcp/www_authenticate');
+    const mismatchedTenantToken = tokens.access_token.replace(tenant, other);
+    const wrongTenant = await handler(
+      request('/mcp', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + mismatchedTenantToken,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream'
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 13,
+          method: 'tools/call',
+          params: { name: 'workspace_overview', arguments: {} }
+        })
+      })
+    );
+    expect(wrongTenant.status).toBe(200);
+    expect(JSON.stringify(await wrongTenant.json())).toContain('mcp/www_authenticate');
+    expect(
+      JSON.stringify(
+        await (await rpc('tools/call', { name: 'workspace_overview', arguments: {} })).json()
+      )
+    ).toContain('HTTP');
+    const grant = await handler(
+      request('/oauth/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          client_id: 'rag-local',
+          refresh_token: tokens.refresh_token,
+          resource: 'https://api.example.test/mcp'
+        })
+      })
+    );
+    expect(grant.status).toBe(200);
+    const rotated = await grant.json();
+    expect(
+      (
+        await handler(
+          request('/oauth/token', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              grant_type: 'refresh_token',
+              client_id: 'rag-local',
+              refresh_token: tokens.refresh_token,
+              resource: 'https://api.example.test/mcp'
+            })
+          })
+        )
+      ).status
+    ).toBe(400);
+    const connectionId = tokens.access_token.split('.')[2]!;
+    const existing = await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query(
+        'SELECT id FROM mcp_connections WHERE tenant_id=app_tenant_id() AND user_id=app_user_id() AND id=$1',
+        [connectionId]
+      )
+    );
+    expect(existing.rows).toHaveLength(1);
+    const revoked = await handler(
+      request('/v1/tenants/' + tenant + '/mcp/revoke', {
+        method: 'POST',
+        headers: {
+          cookie: cookies,
+          'x-csrf-token': 'mcp-test',
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({ id: connectionId })
+      })
+    );
+    expect(revoked.status, await revoked.clone().text()).toBe(200);
+    expect(
+      await (
+        await handler(
+          request('/mcp', {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + rotated.access_token,
+              'content-type': 'application/json',
+              accept: 'application/json, text/event-stream'
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'tools/call',
+              params: { name: 'workspace_overview', arguments: {} }
+            })
+          })
+        )
+      ).json()
+    ).toHaveProperty('result._meta.mcp/www_authenticate');
+  });
+  it('rechecks owner membership inside the authorization transaction before issuing a code', async () => {
+    const query = new URLSearchParams({
+      response_type: 'code',
+      client_id: 'rag-local',
+      redirect_uri: 'http://127.0.0.1:8765/callback',
+      resource: 'https://api.example.test/mcp',
+      code_challenge_method: 'S256',
+      code_challenge: 'a'.repeat(43),
+      state: 'stale-owner-state',
+      scope: 'workspace:read'
+    });
+    const form = new URLSearchParams({
+      csrf: 'stale-owner-csrf',
+      tenant_id: tenant,
+      decision: 'approve'
+    });
+    const staleAuth = {
+      principal: async () => ({ userId: owner, memberships: new Map([[tenant, 'client_owner']]) })
+    } as unknown as AuthenticationService;
+    const pendingBefore = await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM mcp_connections WHERE tenant_id=app_tenant_id() AND user_id=app_user_id() AND client_id='rag-local' AND code_hash IS NOT NULL"
+      )
+    );
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query(
+        "UPDATE tenant_memberships SET status='suspended' WHERE tenant_id=app_tenant_id() AND user_id=app_user_id()"
+      )
+    );
+    try {
+      const response = await oauth(
+        request('/oauth/authorize?' + query, {
+          method: 'POST',
+          headers: {
+            cookie: 'session=stale-session; csrf=stale-owner-csrf',
+            origin: 'https://trusted.example.test',
+            'content-type': 'application/x-www-form-urlencoded'
+          },
+          body: form.toString()
+        }),
+        db,
+        'https://api.example.test',
+        'https://trusted.example.test',
+        staleAuth
+      );
+      expect(response.status).toBe(403);
+      const pendingAfter = await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+        c.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM mcp_connections WHERE tenant_id=app_tenant_id() AND user_id=app_user_id() AND client_id='rag-local' AND code_hash IS NOT NULL"
+        )
+      );
+      expect(pendingAfter.rows[0]?.count).toBe(pendingBefore.rows[0]?.count);
+    } finally {
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+        c.query(
+          "UPDATE tenant_memberships SET status='active' WHERE tenant_id=app_tenant_id() AND user_id=app_user_id()"
+        )
+      );
+    }
+  });
+  it('rate limits OAuth endpoint requests', async () => {
+    const forwarded = 'mcp-oauth-rate-' + crypto.randomUUID();
+    let last: Response | undefined;
+    for (let i = 0; i < 121; i++) {
+      last = await handler(
+        request('/oauth/register', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-forwarded-for': forwarded },
+          body: '{}'
+        })
+      );
+      if (i < 120) expect(last.status).toBe(400);
+    }
+    expect(last?.status).toBe(429);
+    expect(last?.headers.get('retry-after')).toBe('60');
+  });
+  it('rate limits MCP transport requests', async () => {
+    const forwarded = 'mcp-rate-' + crypto.randomUUID();
+    let last: Response | undefined;
+    for (let i = 0; i < 61; i++) {
+      last = await handler(
+        request('/mcp', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'x-forwarded-for': forwarded
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: i,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'rate-test', version: '1' }
+            }
+          })
+        })
+      );
+      if (i < 60) expect(last.status).toBe(200);
+    }
+    expect(last?.status).toBe(429);
+    expect(await last?.json()).toEqual({ error: 'RATE_LIMITED' });
+  });
+
+  it('rate limits MCP transport requests', async () => {
+    const forwarded = 'mcp-rate-' + crypto.randomUUID();
+    let last: Response | undefined;
+    for (let i = 0; i < 61; i++) {
+      last = await handler(
+        request('/mcp', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'x-forwarded-for': forwarded
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: i,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'rate-test', version: '1' }
+            }
+          })
+        })
+      );
+      if (i < 60) expect(last.status).toBe(200);
+    }
+    expect(last?.status).toBe(429);
+    expect(await last?.json()).toEqual({ error: 'RATE_LIMITED' });
+  });
+
   it('fences webhook leases, checks consented owner scope, rotates keys and consumes signed deliveries once', async () => {
     const auth = new AuthenticationService(db);
     const session = (await auth.register(
@@ -146,7 +594,6 @@ live('HTTP security integration', () => {
     expect((await Promise.all([consume(), consume()])).sort()).toEqual(['applied', 'duplicate']);
     expect(apply).toHaveBeenCalledTimes(2);
   });
-
   it('executes a versioned specialist chain with explicit permission, approval, branch and recovery', async () => {
     const auth = new AuthenticationService(db);
     const session = await auth.register(
@@ -962,7 +1409,7 @@ live('HTTP security integration', () => {
     expect((await write(3, 'withdrawn')).status).toBe(201);
     expect((await read()).status).toBe(404);
   });
-  it('uses separate 30-day windows for workspace health and never imports another tenant’s receipts', async () => {
+  it('uses separate 30-day windows for workspace health and never imports another tenant�s receipts', async () => {
     const auth = new AuthenticationService(db),
       session = await auth.register(
         crypto.randomUUID() + '@example.invalid',

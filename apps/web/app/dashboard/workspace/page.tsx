@@ -76,6 +76,7 @@ export default async function Workspace({
         <h2>{data.name}</h2>
         <CustomerReference value={data.customerId} />
         {isOwner && <Link href={'/dashboard/webhooks?tenant=' + tenantId}>Event deliveries</Link>}
+        {isOwner && <Link href={'/dashboard/mcp?tenant=' + tenantId}>AI client connections</Link>}
         {isOwner && (
           <Link href={'/dashboard/workspace/health?tenant=' + tenantId}>
             View workspace activity
