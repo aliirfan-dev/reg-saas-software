@@ -39,6 +39,7 @@ type Event =
   | 'worker.heartbeat_error'
   | 'password_reset.error'
   | 'provider.test_error'
+  | 'memory.capture_failed'
   | 'queue.error'
   | 'database.error';
 export function logEvent(

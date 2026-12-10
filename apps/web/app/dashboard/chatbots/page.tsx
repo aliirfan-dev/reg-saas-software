@@ -14,6 +14,7 @@ type Bot = {
   allowed_domains: string[];
   workspace_memory_enabled: boolean;
   personal_memory_enabled: boolean;
+  auto_memory_capture_enabled: boolean;
   is_active: boolean;
 };
 export default async function Chatbots() {

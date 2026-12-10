@@ -3,7 +3,13 @@ import { tenantFetch } from '../../../lib/tenant-fetch';
 
 import { useEffect, useRef, useState } from 'react';
 import { PlaygroundVoice, type VoiceState, type SpeechHost } from '../../../lib/playground-voice';
-type Bot = { id: string; name: string; is_active: boolean };
+type Bot = {
+  id: string;
+  name: string;
+  is_active: boolean;
+  personal_memory_enabled?: boolean;
+  auto_memory_capture_enabled?: boolean;
+};
 type Result = {
   status: 'answered' | 'no_context';
   answer: string | null;
@@ -24,6 +30,7 @@ export default function Playground({
         : (bots.find((b) => b.is_active)?.id ?? '')
     ),
     [question, setQuestion] = useState(''),
+    [captureMemory, setCaptureMemory] = useState(false),
     [result, setResult] = useState<Result | null>(null),
     [message, setMessage] = useState(''),
     [busy, setBusy] = useState(false);
@@ -69,6 +76,10 @@ export default function Playground({
     };
   }, [tenantId, bot]);
   const audioBusy = !['idle', 'error'].includes(voiceState);
+  const selectedBot = bots.find((item) => item.id === bot);
+  const captureAllowed =
+    selectedBot?.personal_memory_enabled === true &&
+    selectedBot.auto_memory_capture_enabled === true;
   async function ask(e: React.FormEvent) {
     e.preventDefault();
     if (!bot || !question.trim() || request.current || audioBusy) return;
@@ -82,7 +93,7 @@ export default function Playground({
       const r = await tenantFetch(`/api/tenants/${tenantId}/chatbots/${bot}/playground`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, capturePersonalMemory: captureMemory }),
         signal: pending.signal
       });
       const data = await r.json().catch(() => ({}));
@@ -118,6 +129,7 @@ export default function Playground({
             onChange={(e) => {
               setBot(e.target.value);
               setQuestion('');
+              setCaptureMemory(false);
               setResult(null);
               setMessage('');
             }}
@@ -143,6 +155,17 @@ export default function Playground({
             required
             placeholder="Ask a question grounded in your indexed documents"
           />
+        </label>
+        <label className="memory-consent">
+          <input
+            type="checkbox"
+            checked={captureMemory}
+            disabled={!captureAllowed || busy || audioBusy}
+            onChange={(event) => setCaptureMemory(event.target.checked)}
+          />
+          With my permission, extract durable personal facts from this message. They are used only
+          by enabled chatbots, expire after 90 days, and can be reviewed or deleted in Persistent
+          memory.
         </label>
         <fieldset className="voice-module stack">
           <legend>Voice</legend>

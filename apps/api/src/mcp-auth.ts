@@ -9,6 +9,8 @@ export const permissions = [
   'workspace:read',
   'agents:read',
   'knowledge:read',
+  'memory:read',
+  'memory:write',
   'workflows:read',
   'workflows:draft'
 ];

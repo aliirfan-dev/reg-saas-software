@@ -13,6 +13,7 @@
     "events:tick": "tsx apps/api/src/run-events.ts",
     "workflows:tick": "tsx apps/api/src/run-workflows.ts",
     "billing:tick": "tsx apps/api/src/billing/run-schedule.ts",
+    "memories:cleanup": "tsx apps/api/src/run-memory-cleanup.ts",
     "db:migrate": "tsx packages/database/src/migrate.ts",
     "release:check": "tsx scripts/release-check.ts",
     "api": "tsx apps/api/src/server.ts",

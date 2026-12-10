@@ -518,6 +518,142 @@ live('document worker and RAG integration', () => {
     }
   });
 
+  it('retrieves memories semantically and only extracts stable personal facts after per-request consent', async () => {
+    const chatbotId = crypto.randomUUID();
+    const responseFacts = [
+      { title: 'Response format', content: 'I prefer replies in concise bullet format.' }
+    ];
+    let extractionCalls = 0;
+    const provider: ProviderRuntime = {
+      embed: async ({ text }) => ({
+        vectors: text.map(() => [0.1, 0.2, 0.3]),
+        inputTokens: text.length
+      }),
+      answer: async (input) => {
+        if (input.question.startsWith('Extract stable facts')) {
+          extractionCalls++;
+          return {
+            text: JSON.stringify({ facts: responseFacts }),
+            inputTokens: 4,
+            outputTokens: 12
+          };
+        }
+        return { text: 'Fixture grounded response.', inputTokens: 5, outputTokens: 4 };
+      }
+    };
+    const rag = new RagService(db, new FixedResolver(provider));
+    await db.withTenantScope({ tenantId: tenantA, userId: user }, async (c) => {
+      await c.query(
+        "INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES(app_tenant_id(),app_user_id(),'client_owner','active') ON CONFLICT(tenant_id,user_id) DO UPDATE SET role='client_owner',status='active'"
+      );
+      await c.query(
+        "INSERT INTO chatbots(id,tenant_id,name,is_active,personal_memory_enabled,auto_memory_capture_enabled) VALUES($1,app_tenant_id(),'Memory extraction test',true,true,true)",
+        [chatbotId]
+      );
+    });
+    try {
+      const question = 'When drafting project updates, I prefer replies in concise bullet format.';
+      const noConsent = await rag.answer({
+        tenantId: tenantA,
+        userId: user,
+        chatbotId,
+        question,
+        capturePersonalMemory: false
+      });
+      expect(noConsent.status).toBe('no_context');
+      expect(extractionCalls).toBe(0);
+      const captured = await rag.answer({
+        tenantId: tenantA,
+        userId: user,
+        chatbotId,
+        question,
+        capturePersonalMemory: true
+      });
+      expect(captured.status).toBe('no_context');
+      expect(extractionCalls).toBe(1);
+      const personal = await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+        c.query<{ id: string; origin: string; embedding_dimensions: number; content: string }>(
+          'SELECT id,origin,embedding_dimensions,content FROM agent_memories WHERE tenant_id=app_tenant_id() AND owner_user_id=app_user_id() AND chatbot_id=$1',
+          [chatbotId]
+        )
+      );
+      expect(personal.rows).toMatchObject([
+        {
+          origin: 'automatic',
+          embedding_dimensions: 3,
+          content: 'I prefer replies in concise bullet format.'
+        }
+      ]);
+      const id = personal.rows[0]!.id;
+      responseFacts.splice(0, responseFacts.length, {
+        title: 'Response format',
+        content: 'I prefer detailed paragraph format for project updates.'
+      });
+      await rag.answer({
+        tenantId: tenantA,
+        userId: user,
+        chatbotId,
+        question: 'For project updates I prefer detailed paragraph format.',
+        capturePersonalMemory: true
+      });
+      const afterConflict = await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+        c.query<{ content: string }>(
+          "SELECT content FROM agent_memories WHERE tenant_id=app_tenant_id() AND owner_user_id=app_user_id() AND chatbot_id=$1 AND title='Response format'",
+          [chatbotId]
+        )
+      );
+      expect(afterConflict.rows).toEqual([
+        { content: 'I prefer replies in concise bullet format.' }
+      ]);
+      const semantic = await rag.answer({
+        tenantId: tenantA,
+        userId: user,
+        chatbotId,
+        question: 'How should the information be arranged?'
+      });
+      expect(semantic.status).toBe('answered');
+      if (semantic.status === 'answered')
+        expect(semantic.memorySources).toEqual([
+          expect.objectContaining({ id, title: 'Response format', scope: 'user' })
+        ]);
+      await rag.answer({
+        tenantId: tenantA,
+        userId: user,
+        chatbotId,
+        question,
+        capturePersonalMemory: true
+      });
+      const deduplicated = await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+        c.query('SELECT id FROM agent_memories WHERE tenant_id=app_tenant_id() AND chatbot_id=$1', [
+          chatbotId
+        ])
+      );
+      expect(deduplicated.rows).toHaveLength(1);
+      const otherUser = '56565656-5656-4565-8565-565656565656';
+      const isolated = await rag.answer({
+        tenantId: tenantA,
+        userId: otherUser,
+        chatbotId,
+        question: 'How should the information be arranged?'
+      });
+      expect(isolated).toEqual({ status: 'no_context', answer: null, sources: [] });
+    } finally {
+      await db.withTenantScope({ tenantId: tenantA, userId: user }, async (c) => {
+        await c.query(
+          "DELETE FROM audit_logs WHERE target_type='agent_memory' AND target_id IN (SELECT id FROM agent_memories WHERE chatbot_id=$1)",
+          [chatbotId]
+        );
+        await c.query(
+          'DELETE FROM agent_memories WHERE chatbot_id=$1 AND tenant_id=app_tenant_id()',
+          [chatbotId]
+        );
+        await c.query('DELETE FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id()', [
+          chatbotId
+        ]);
+      });
+    }
+  });
+
   it('does not process or retrieve another tenant document', async () => {
     const documentId = await createDocument(tenantB, botB, 'Tenant B confidential handbook.');
     await expect(worker.process(tenantA, user, documentId)).rejects.toThrow('Document not found');

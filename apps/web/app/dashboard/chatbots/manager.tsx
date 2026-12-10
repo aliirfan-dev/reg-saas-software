@@ -16,6 +16,7 @@ type Bot = {
   is_active: boolean;
   workspace_memory_enabled: boolean;
   personal_memory_enabled: boolean;
+  auto_memory_capture_enabled: boolean;
 };
 export default function BotManager({
   tenantId,
@@ -89,15 +90,26 @@ export default function BotManager({
       setError('Unable to update chatbot.');
     }
   }
-  async function toggleMemory(b: Bot, scope: 'workspace' | 'personal') {
-    const field = scope === 'workspace' ? 'workspaceMemoryEnabled' : 'personalMemoryEnabled';
+  async function toggleMemory(b: Bot, scope: 'workspace' | 'personal' | 'automatic') {
+    const field =
+      scope === 'workspace'
+        ? 'workspaceMemoryEnabled'
+        : scope === 'personal'
+          ? 'personalMemoryEnabled'
+          : 'autoMemoryCaptureEnabled';
+    const column =
+      scope === 'workspace'
+        ? 'workspace_memory_enabled'
+        : scope === 'personal'
+          ? 'personal_memory_enabled'
+          : 'auto_memory_capture_enabled';
     try {
       const updated = await call(`/${b.id}`, 'PATCH', {
-        [field]: !b[scope === 'workspace' ? 'workspace_memory_enabled' : 'personal_memory_enabled']
+        [field]: !b[column]
       });
       setBots((rows) => rows.map((item) => (item.id === b.id ? { ...item, ...updated } : item)));
       setNotice(
-        `${scope === 'workspace' ? 'Workspace' : 'Personal'} memory ${!b[scope === 'workspace' ? 'workspace_memory_enabled' : 'personal_memory_enabled'] ? 'enabled' : 'disabled'} for ${b.name}.`
+        `${scope === 'automatic' ? 'Opt-in memory extraction' : scope === 'workspace' ? 'Workspace memory' : 'Personal memory'} ${!b[column] ? 'enabled' : 'disabled'} for ${b.name}.`
       );
     } catch {
       setError('Unable to update chatbot memory settings.');
@@ -218,6 +230,11 @@ export default function BotManager({
                 {canPublish && (
                   <button onClick={() => void toggleMemory(b, 'personal')}>
                     Personal memory: {b.personal_memory_enabled ? 'On' : 'Off'}
+                  </button>
+                )}
+                {canPublish && (
+                  <button onClick={() => void toggleMemory(b, 'automatic')}>
+                    Opt-in extraction: {b.auto_memory_capture_enabled ? 'On' : 'Off'}
                   </button>
                 )}
                 <Link href={`/dashboard/chatbots/${b.id}/diagnostics`}>Diagnostics</Link>

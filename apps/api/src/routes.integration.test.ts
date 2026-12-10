@@ -80,7 +80,7 @@ live('HTTP security integration', () => {
       code_challenge_method: 'S256',
       code_challenge: challenge,
       state: 'state-test',
-      scope: 'workspace:read agents:read'
+      scope: 'workspace:read agents:read memory:read memory:write'
     });
     const cookies = `session=${session!.token}; csrf=mcp-test`;
     const loginRequired = await handler(request('/oauth/authorize?' + query));
@@ -268,6 +268,8 @@ live('HTTP security integration', () => {
     const tools = await rpc('tools/list', {});
     const toolList = JSON.stringify(await tools.json());
     expect(toolList).toContain('workspace_overview');
+    expect(toolList).toContain('memory_create');
+    expect(toolList).toContain('memory_delete');
     expect(toolList).toContain('securitySchemes');
     const insufficient = await rpc(
       'tools/call',
@@ -302,6 +304,41 @@ live('HTTP security integration', () => {
         await (await rpc('tools/call', { name: 'workspace_overview', arguments: {} })).json()
       )
     ).toContain('HTTP');
+    const mcpMemory = {
+      scope: 'user',
+      chatbotId: publicBot,
+      title: 'MCP consent memory',
+      content: 'The owner requested workspace release summaries.',
+      expiresAt: new Date(Date.now() + 7 * 86400000).toISOString(),
+      consent: true
+    };
+    const memoryCreated = await rpc('tools/call', {
+      name: 'memory_create',
+      arguments: mcpMemory
+    });
+    expect(JSON.stringify(await memoryCreated.json())).toContain('MCP consent memory');
+    const mcpMemoryId = await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
+      const result = await c.query<{ id: string }>(
+        "SELECT id FROM agent_memories WHERE tenant_id=app_tenant_id() AND title='MCP consent memory' AND owner_user_id=app_user_id()"
+      );
+      return result.rows[0]!.id;
+    });
+    const memoryListed = await rpc('tools/call', { name: 'memory_list', arguments: {} });
+    expect(JSON.stringify(await memoryListed.json())).toContain('MCP consent memory');
+    const memoryUpdated = await rpc('tools/call', {
+      name: 'memory_update',
+      arguments: {
+        ...mcpMemory,
+        id: mcpMemoryId,
+        content: 'The owner requested concise release summaries.'
+      }
+    });
+    expect(JSON.stringify(await memoryUpdated.json())).toContain('concise release summaries');
+    const memoryDeleted = await rpc('tools/call', {
+      name: 'memory_delete',
+      arguments: { id: mcpMemoryId }
+    });
+    expect(JSON.stringify(await memoryDeleted.json())).toContain('deleted');
     const grant = await handler(
       request('/oauth/token', {
         method: 'POST',
@@ -2099,6 +2136,18 @@ live('HTTP security integration', () => {
       'workspace'
     ]);
     expect(memories[0].consented_at).toBeTruthy();
+    const searched = await handler(
+      request(`${path}?q=renewal%20date&limit=1&offset=0`, { headers })
+    );
+    expect(searched.status).toBe(200);
+    expect(await searched.json()).toHaveLength(1);
+    const nextPage = await handler(
+      request(`${path}?q=renewal%20date&limit=1&offset=1`, { headers })
+    );
+    expect(await nextPage.json()).toHaveLength(1);
+    expect(
+      await handler(request(`${path}?limit=101`, { headers })).then((response) => response.status)
+    ).toBe(400);
     expect((await handler(request(`/v1/tenants/${other}/memories`, { headers }))).status).toBe(403);
     const settings = await handler(
       request(`/v1/tenants/${tenant}/chatbots/${publicBot}`, {

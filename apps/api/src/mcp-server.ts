@@ -6,14 +6,29 @@ import { authenticateMcp } from './mcp-auth.js';
 import { workspaceSummary } from './workspace-summary.js';
 import { workflows } from './workflows.js';
 import { publishedArticles } from './product-knowledge.js';
+import {
+  createMemory,
+  deleteMemory,
+  listMemories,
+  memoryInput,
+  updateMemory
+} from './persistent-memory.js';
+import { RagService } from './rag-service.js';
+import { ProviderRegistry, type ProviderResolver } from '@rag/rag';
 
-export async function mcpRequest(request: Request, db: Database, api: string) {
+export async function mcpRequest(
+  request: Request,
+  db: Database,
+  api: string,
+  providers: ProviderResolver = new ProviderRegistry()
+) {
   const auth = await authenticateMcp(request, db, api);
   const server = new McpServer(
     { name: 'RAG Business Platform', version: '1.0.0' },
     { capabilities: { tools: {}, resources: {}, prompts: {} } }
   );
   const allowed = (permission: string) => !!auth?.scopes.includes(permission);
+  const rag = new RagService(db, providers);
   const authRequired = (permission: string, error: 'invalid_token' | 'insufficient_scope') => ({
     content: [
       { type: 'text' as const, text: 'Workspace authorization is required for this action.' }
@@ -39,6 +54,14 @@ export async function mcpRequest(request: Request, db: Database, api: string) {
       content: [{ type: 'text' as const, text: JSON.stringify(result) }],
       structuredContent: { result }
     };
+  };
+  const actorIn = async (c: ScopedClient) => {
+    const current = await c.query<{ role: string }>(
+      "SELECT m.role FROM tenant_memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=app_tenant_id() AND m.user_id=app_user_id() AND m.status='active' AND u.status='active' LIMIT 1"
+    );
+    return current.rows[0]
+      ? { userId: auth!.scope.userId, canManageWorkspace: current.rows[0].role === 'client_owner' }
+      : null;
   };
   server.registerTool(
     'workspace_overview',
@@ -80,6 +103,130 @@ export async function mcpRequest(request: Request, db: Database, api: string) {
       guarded('knowledge:read', async (c) =>
         publishedArticles(c, new URLSearchParams({ q: query, page: '1' }))
       )
+  );
+  server.registerTool(
+    'memory_list',
+    {
+      description:
+        'List only the consenting owner’s personal memories and authorized workspace memories.',
+      inputSchema: {
+        query: z.string().max(160).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).max(100000).optional()
+      },
+      annotations: { readOnlyHint: true },
+      _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['memory:read'] }] }
+    },
+    ({ query, limit, offset }) =>
+      guarded('memory:read', async (c) => {
+        const actor = await actorIn(c);
+        if (!actor) return { error: 'NOT_AUTHORIZED' };
+        return listMemories(c, actor, {
+          ...(query === undefined ? {} : { query }),
+          ...(limit === undefined ? {} : { limit }),
+          ...(offset === undefined ? {} : { offset })
+        });
+      })
+  );
+  const memoryFields = {
+    scope: z.enum(['workspace', 'user']),
+    chatbotId: z.uuid().nullable().optional(),
+    title: z.string().trim().min(1).max(160),
+    content: z.string().trim().min(1).max(4000),
+    expiresAt: z.string().datetime({ offset: true }),
+    consent: z.literal(true)
+  };
+  server.registerTool(
+    'memory_create',
+    {
+      description:
+        'Create a consented, expiring memory. Workspace writes require current owner membership.',
+      inputSchema: memoryFields,
+      _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['memory:write'] }] }
+    },
+    async (input) => {
+      if (!auth) return authRequired('memory:write', 'invalid_token');
+      if (!allowed('memory:write')) return authRequired('memory:write', 'insufficient_scope');
+      const parsed = memoryInput.safeParse(input);
+      if (!parsed.success)
+        return { content: [{ type: 'text' as const, text: 'INVALID_MEMORY' }], isError: true };
+      const actor = await db.withTenantScope(auth.scope, actorIn);
+      if (!actor)
+        return { content: [{ type: 'text' as const, text: 'NOT_AUTHORIZED' }], isError: true };
+      if (parsed.data.scope === 'workspace' && !actor.canManageWorkspace)
+        return { content: [{ type: 'text' as const, text: 'NOT_AUTHORIZED' }], isError: true };
+      const embedding = await rag.embedMemory(
+        auth.scope,
+        parsed.data.chatbotId ?? null,
+        parsed.data.title,
+        parsed.data.content
+      );
+      return guarded('memory:write', async (c) => {
+        const currentActor = await actorIn(c);
+        if (!currentActor) return { error: 'NOT_AUTHORIZED' };
+        const result = await createMemory(c, currentActor, input, embedding);
+        return 'error' in result ? result : result.memory;
+      });
+    }
+  );
+  server.registerTool(
+    'memory_update',
+    {
+      description:
+        'Update a memory you own or a workspace memory as its current owner. Reconfirm consent and expiry.',
+      inputSchema: { id: z.uuid(), ...memoryFields },
+      _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['memory:write'] }] }
+    },
+    async ({ id, ...input }) => {
+      if (!auth) return authRequired('memory:write', 'invalid_token');
+      if (!allowed('memory:write')) return authRequired('memory:write', 'insufficient_scope');
+      const parsed = memoryInput.safeParse(input);
+      if (!parsed.success)
+        return { content: [{ type: 'text' as const, text: 'INVALID_MEMORY' }], isError: true };
+      const actor = await db.withTenantScope(auth.scope, actorIn);
+      if (!actor)
+        return { content: [{ type: 'text' as const, text: 'NOT_AUTHORIZED' }], isError: true };
+      if (parsed.data.scope === 'workspace' && !actor.canManageWorkspace)
+        return { content: [{ type: 'text' as const, text: 'NOT_AUTHORIZED' }], isError: true };
+      const existing = await db.withTenantScope(auth.scope, (c) =>
+        c.query<{ memory_scope: string }>(
+          'SELECT memory_scope FROM agent_memories WHERE tenant_id=app_tenant_id() AND id=$1',
+          [id]
+        )
+      );
+      if (
+        !existing.rows[0] ||
+        (existing.rows[0].memory_scope === 'workspace' && !actor.canManageWorkspace)
+      )
+        return { content: [{ type: 'text' as const, text: 'NOT_FOUND' }], isError: true };
+      const embedding = await rag.embedMemory(
+        auth.scope,
+        parsed.data.chatbotId ?? null,
+        parsed.data.title,
+        parsed.data.content
+      );
+      return guarded('memory:write', async (c) => {
+        const currentActor = await actorIn(c);
+        if (!currentActor) return { error: 'NOT_AUTHORIZED' };
+        const result = await updateMemory(c, currentActor, id, input, embedding);
+        return 'error' in result ? result : result.memory;
+      });
+    }
+  );
+  server.registerTool(
+    'memory_delete',
+    {
+      description:
+        'Permanently delete a personal memory you own or workspace memory as its current owner.',
+      inputSchema: { id: z.uuid() },
+      _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['memory:write'] }] }
+    },
+    ({ id }) =>
+      guarded('memory:write', async (c) => {
+        const actor = await actorIn(c);
+        if (!actor) return { error: 'NOT_AUTHORIZED' };
+        return (await deleteMemory(c, actor, id)) ? { deleted: true } : { error: 'NOT_FOUND' };
+      })
   );
   server.registerTool(
     'workflow_catalogue',

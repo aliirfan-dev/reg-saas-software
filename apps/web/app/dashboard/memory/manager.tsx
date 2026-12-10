@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { tenantFetch } from '../../../lib/tenant-fetch';
+const PAGE_SIZE = 100;
 
 export type Memory = {
   id: string;
@@ -13,6 +14,7 @@ export type Memory = {
   expires_at: string;
   consented_at: string;
   created_at: string;
+  origin?: 'manual' | 'automatic';
 };
 export type MemoryBot = { id: string; name: string };
 
@@ -44,7 +46,53 @@ export default function MemoryManager({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [search, setSearch] = useState('');
+  const [offset, setOffset] = useState(initialMemories.length);
+  const [hasMore, setHasMore] = useState(initialMemories.length === PAGE_SIZE);
+  const [loadingList, setLoadingList] = useState(false);
   const botNames = useMemo(() => new Map(bots.map((bot) => [bot.id, bot.name])), [bots]);
+  const visibleMemories = memories;
+
+  async function searchMemories(event: React.FormEvent) {
+    event.preventDefault();
+    setLoadingList(true);
+    setError('');
+    try {
+      const params = new URLSearchParams({ q: search, limit: String(PAGE_SIZE), offset: '0' });
+      const response = await tenantFetch(`/api/tenants/${tenantId}/memories?${params}`);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'Unable to search memories.');
+      setMemories(payload as Memory[]);
+      setOffset((payload as Memory[]).length);
+      setHasMore((payload as Memory[]).length === PAGE_SIZE);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to search memories.');
+    } finally {
+      setLoadingList(false);
+    }
+  }
+
+  async function loadMore() {
+    setLoadingList(true);
+    setError('');
+    try {
+      const params = new URLSearchParams({
+        q: search,
+        limit: String(PAGE_SIZE),
+        offset: String(offset)
+      });
+      const response = await tenantFetch(`/api/tenants/${tenantId}/memories?${params}`);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'Unable to load more memories.');
+      setMemories((current) => [...current, ...(payload as Memory[])]);
+      setOffset((current) => current + (payload as Memory[]).length);
+      setHasMore((payload as Memory[]).length === PAGE_SIZE);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to load more memories.');
+    } finally {
+      setLoadingList(false);
+    }
+  }
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -220,19 +268,35 @@ export default function MemoryManager({
       )}
       <section className="panel">
         <h2>Review memories</h2>
-        {memories.length === 0 ? (
+        <form className="botform" onSubmit={searchMemories}>
+          <label>
+            Search memories
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search title or content"
+              maxLength={160}
+            />
+          </label>
+          <button disabled={loadingList}>{loadingList ? 'Searching…' : 'Search'}</button>
+        </form>
+        {visibleMemories.length === 0 ? (
           <p>
-            No memories are stored. Add approved context above when it will help future answers.
+            {memories.length === 0
+              ? 'No memories are stored. Add approved context above when it will help future answers.'
+              : 'No memories match this search.'}
           </p>
         ) : (
           <div className="table">
-            {memories.map((memory) => (
+            {visibleMemories.map((memory) => (
               <article key={memory.id} className="memory-row">
                 <div>
                   <h3>{memory.title}</h3>
                   <p>{memory.content}</p>
                   <small>
                     {memory.scope === 'workspace' ? 'Workspace' : 'Personal'}
+                    {` · ${memory.origin === 'automatic' ? 'Extracted with consent' : 'Added manually'}`}
                     {memory.chatbot_id
                       ? ` · ${botNames.get(memory.chatbot_id) ?? 'Associated chatbot'}`
                       : ''}
@@ -240,6 +304,9 @@ export default function MemoryManager({
                     {new Date(memory.expires_at).toLocaleString()}
                     {' · Confirmed '}
                     {new Date(memory.consented_at).toLocaleDateString()}
+                    {new Date(memory.expires_at).getTime() <= Date.now()
+                      ? ' · Expired; excluded from retrieval'
+                      : ''}
                   </small>
                 </div>
                 <div className="actions">
@@ -258,6 +325,11 @@ export default function MemoryManager({
               </article>
             ))}
           </div>
+        )}
+        {hasMore && (
+          <button type="button" disabled={loadingList} onClick={() => void loadMore()}>
+            {loadingList ? 'Loading…' : 'Load more memories'}
+          </button>
         )}
       </section>
     </>
