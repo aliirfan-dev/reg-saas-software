@@ -1482,7 +1482,9 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       throw error;
     }
   }
-  const revisions = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)\/revisions$/);
+  const revisions = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/chatbots\/([^/]+)\/revisions(?:\/(draft))?$/
+  );
   if (revisions && (r.method === 'GET' || r.method === 'POST')) {
     const tenantId = revisions[1]!,
       id = revisions[2]!;
@@ -1494,7 +1496,14 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     if (await limited('agent-revisions:' + principal.userId, 60))
       return json({ error: 'RATE_LIMITED' }, 429);
     return s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
-      agentRevisions(c, id, r.method, body, url.searchParams.get('before'))
+      agentRevisions(
+        c,
+        id,
+        r.method,
+        body,
+        url.searchParams.get('before'),
+        revisions[3] === 'draft' ? 'draft' : 'published'
+      )
     );
   }
   const diagnostics = url.pathname.match(

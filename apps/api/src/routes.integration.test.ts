@@ -984,6 +984,81 @@ live('HTTP security integration', () => {
       );
     }
   });
+  it('persists owner-scoped instruction drafts, rejects stale writes and clears a draft on publish', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const headers = {
+      cookie: 'session=' + session!.token + '; csrf=draft',
+      'x-csrf-token': 'draft'
+    };
+    const bot = crypto.randomUUID();
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query(
+        "INSERT INTO chatbots(id,tenant_id,name,instructions) VALUES($1,app_tenant_id(),'Draft fixture','Published instructions')",
+        [bot]
+      )
+    );
+    const path = '/v1/tenants/' + tenant + '/chatbots/' + bot + '/revisions';
+    const draftPath = path + '/draft';
+    const readDraft = () => handler(request(draftPath, { headers }));
+    const saveDraft = (expectedRevision: number, instructions: string) =>
+      handler(
+        request(draftPath, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ expectedRevision, instructions })
+        })
+      );
+    try {
+      expect((await readDraft()).status).toBe(200);
+      expect(await (await readDraft()).json()).toBeNull();
+      expect(
+        (
+          await handler(
+            request('/v1/tenants/' + other + '/chatbots/' + bot + '/revisions/draft', { headers })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await handler(
+            request(draftPath, { method: 'POST', headers: { cookie: headers.cookie }, body: '{}' })
+          )
+        ).status
+      ).toBe(403);
+      const created = await saveDraft(0, 'Unpublished safe draft');
+      expect(created.status).toBe(201);
+      expect((await created.json()).revision).toBe(1);
+      expect((await saveDraft(0, 'Stale overwrite')).status).toBe(409);
+      const updated = await saveDraft(1, 'Revised safe draft');
+      expect(updated.status).toBe(201);
+      expect((await updated.json()).revision).toBe(2);
+      const published = await handler(
+        request(path, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ expectedRevision: 1, instructions: 'Published safe draft' })
+        })
+      );
+      expect(published.status).toBe(201);
+      expect(await (await readDraft()).json()).toBeNull();
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
+        expect(
+          (await c.query('SELECT instructions FROM chatbots WHERE id=$1', [bot])).rows[0]
+            ?.instructions
+        ).toBe('Published safe draft');
+        expect(
+          (await c.query('SELECT * FROM agent_instruction_drafts WHERE chatbot_id=$1', [bot])).rows
+        ).toEqual([]);
+      });
+    } finally {
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+        c.query('DELETE FROM chatbots WHERE id=$1', [bot])
+      );
+    }
+  });
   it('returns the permanent workspace reference and setup evidence only to an authorized session', async () => {
     const session = await new AuthenticationService(db).login(
       'http-owner@example.invalid',

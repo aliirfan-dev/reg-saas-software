@@ -131,10 +131,15 @@ def main():
         subprocess.run([pnpm,"run","db:migrate"],env={**env,"MIGRATION_DATABASE_URL":migration},check=True,
                        stdout=subprocess.DEVNULL)
         if os.environ.get("MEMORY_BROWSER_ONLY") != "1":
-            subprocess.run([pnpm,"exec","vitest","run","--maxWorkers=1"],
+            test_filter = os.environ.get("SMOKE_TEST_FILE")
+            test_command = [pnpm,"exec","vitest","run"] + ([test_filter] if test_filter else []) + ["--maxWorkers=1"]
+            subprocess.run(test_command,
                            env={**env,"DATABASE_URL":runtime_database,"MIGRATION_DATABASE_URL":migration,
                                 "QUEUE_URL":"redis://127.0.0.1:"+redisport+"/1","NODE_ENV":"test",
                                 "CREDENTIAL_ENCRYPTION_KEY":test_encryption_key},check=True)
+            if os.environ.get("SMOKE_TEST_ONLY") == "1":
+                print("PASS isolated PostgreSQL/Redis focused test run.")
+                return
         webport, apiport = port(), port()
         while webport == apiport:
             apiport = port()

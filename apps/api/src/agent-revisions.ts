@@ -11,12 +11,17 @@ const publish = z.union([
     restoreRevision: z.number().int().positive()
   })
 ]);
+const draft = z.strictObject({
+  expectedRevision: z.number().int().nonnegative(),
+  instructions: z.string().max(8000)
+});
 export async function agentRevisions(
   c: ScopedClient,
   id: string,
   method: string,
   body: unknown,
-  before: string | null
+  before: string | null,
+  section: 'published' | 'draft' = 'published'
 ) {
   const json = (data: unknown, status = 200) =>
     Response.json(data, { status, headers: { 'cache-control': 'private, no-store' } });
@@ -28,14 +33,46 @@ export async function agentRevisions(
     [id]
   );
   if (!bot.rows.length) return json({ error: 'NOT_FOUND' }, 404);
+  if (section === 'draft') {
+    if (method === 'GET') {
+      const saved = await c.query(
+        'SELECT revision::integer,instructions,updated_at FROM agent_instruction_drafts WHERE tenant_id=app_tenant_id() AND chatbot_id=$1 AND owner_user_id=app_user_id()',
+        [id]
+      );
+      return json(saved.rows[0] ?? null);
+    }
+    const input = draft.safeParse(body);
+    if (!input.success) return json({ error: 'INVALID_INPUT' }, 400);
+    const saved =
+      input.data.expectedRevision === 0
+        ? await c.query(
+            `INSERT INTO agent_instruction_drafts(tenant_id,chatbot_id,owner_user_id,revision,instructions)
+             VALUES(app_tenant_id(),$1,app_user_id(),1,$2)
+             ON CONFLICT(tenant_id,chatbot_id,owner_user_id) DO NOTHING
+             RETURNING revision::integer,instructions,updated_at`,
+            [id, input.data.instructions]
+          )
+        : await c.query(
+            `UPDATE agent_instruction_drafts SET revision=revision+1,instructions=$2,updated_at=now()
+             WHERE tenant_id=app_tenant_id() AND chatbot_id=$1 AND owner_user_id=app_user_id() AND revision=$3
+             RETURNING revision::integer,instructions,updated_at`,
+            [id, input.data.instructions, input.data.expectedRevision]
+          );
+    return saved.rows[0] ? json(saved.rows[0], 201) : json({ error: 'VERSION_CONFLICT' }, 409);
+  }
   if (method === 'GET') {
     const versions = await c.query(
       'SELECT revision::integer,instructions,recorded_at FROM agent_revisions WHERE tenant_id=app_tenant_id() AND chatbot_id=$1 AND ($2::bigint IS NULL OR revision<$2) ORDER BY revision DESC LIMIT 21',
       [id, before]
     );
+    const draft = await c.query(
+      'SELECT revision::integer,instructions,updated_at FROM agent_instruction_drafts WHERE tenant_id=app_tenant_id() AND chatbot_id=$1 AND owner_user_id=app_user_id()',
+      [id]
+    );
     return json({
       versions: versions.rows.slice(0, 20),
-      next: versions.rows.length > 20 ? versions.rows[19]!.revision : null
+      next: versions.rows.length > 20 ? versions.rows[19]!.revision : null,
+      draft: draft.rows[0] ?? null
     });
   }
   const input = publish.safeParse(body);
@@ -72,6 +109,10 @@ export async function agentRevisions(
         restoredFrom: 'restoreRevision' in data ? data.restoreRevision : null
       })
     ]
+  );
+  await c.query(
+    'DELETE FROM agent_instruction_drafts WHERE tenant_id=app_tenant_id() AND chatbot_id=$1 AND owner_user_id=app_user_id()',
+    [id]
   );
   return json({ revision, instructions }, 201);
 }

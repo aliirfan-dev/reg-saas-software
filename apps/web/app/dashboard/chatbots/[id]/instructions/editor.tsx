@@ -2,10 +2,14 @@
 import { useState } from 'react';
 import { tenantFetch } from '../../../../../lib/tenant-fetch';
 type Version = { revision: number; instructions: string; recorded_at: string };
-type History = { versions: Version[]; next: number | null };
+type Draft = { revision: number; instructions: string; updated_at: string };
+type History = { versions: Version[]; next: number | null; draft: Draft | null };
 export default function Editor({ path, initial }: { path: string; initial: History }) {
   const [history, setHistory] = useState(initial),
-    [value, setValue] = useState(initial.versions[0]?.instructions ?? ''),
+    [value, setValue] = useState(
+      initial.draft?.instructions ?? initial.versions[0]?.instructions ?? ''
+    ),
+    [draftRevision, setDraftRevision] = useState(initial.draft?.revision ?? 0),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
@@ -14,8 +18,15 @@ export default function Editor({ path, initial }: { path: string; initial: Histo
     const response = await tenantFetch(path + (older ? '?before=' + history.next : ''));
     if (!response.ok) throw new Error('Unable to read version history.');
     const page: History = await response.json();
-    setHistory(older ? { ...page, versions: [...history.versions, ...page.versions] } : page);
-    if (!older) setValue(page.versions[0]?.instructions ?? '');
+    setHistory(
+      older
+        ? { ...page, draft: history.draft, versions: [...history.versions, ...page.versions] }
+        : page
+    );
+    if (!older) {
+      setDraftRevision(page.draft?.revision ?? 0);
+      setValue(page.draft?.instructions ?? page.versions[0]?.instructions ?? '');
+    }
   }
   async function action(op: () => Promise<void>) {
     setBusy(true);
@@ -47,10 +58,36 @@ export default function Editor({ path, initial }: { path: string; initial: Histo
     await load();
     setNotice(restoreRevision ? 'Previous instructions restored.' : 'Instructions published.');
   }
+  async function saveDraft() {
+    const response = await tenantFetch(path + '/draft', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: draftRevision, instructions: value })
+    });
+    if (response.status === 409)
+      throw new Error(
+        'This draft changed in another session. Reload the latest draft before saving.'
+      );
+    if (!response.ok) throw new Error('Unable to save this draft.');
+    const saved: Draft = await response.json();
+    setDraftRevision(saved.revision);
+    setHistory((current) => ({ ...current, draft: saved }));
+    setNotice('Draft saved. It is private to your workspace owner account until published.');
+  }
   return (
     <>
       <section className="panel">
-        <h2>Published instructions {current && '· v' + current.revision}</h2>
+        <h2>Instruction draft {current && '· published v' + current.revision}</h2>
+        <p>
+          Drafts are saved privately for this owner and never affect chatbot responses until you
+          publish them.
+        </p>
+        {history.draft && (
+          <p>
+            Saved draft v{history.draft.revision} ·{' '}
+            {new Date(history.draft.updated_at).toLocaleString()}
+          </p>
+        )}
         <form
           className="botform"
           onSubmit={(e) => {
@@ -67,9 +104,18 @@ export default function Editor({ path, initial }: { path: string; initial: Histo
               onChange={(e) => setValue(e.target.value)}
             />
           </label>
-          <button disabled={busy || !current || value.trim() === current.instructions}>
-            Publish changes
-          </button>
+          <div className="inline-actions">
+            <button
+              type="button"
+              disabled={busy || !current}
+              onClick={() => void action(saveDraft)}
+            >
+              Save draft
+            </button>
+            <button disabled={busy || !current || value.trim() === current.instructions}>
+              Publish changes
+            </button>
+          </div>
         </form>
         {error && (
           <p role="alert">

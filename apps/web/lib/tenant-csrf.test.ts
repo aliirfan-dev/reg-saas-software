@@ -122,6 +122,57 @@ describe('tenant write proxy', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it('forwards bounded chatbot revision and draft JSON intact', async () => {
+    vi.stubEnv('APP_BASE_URL', 'https://app.example');
+    vi.stubEnv('API_BASE_URL', 'https://api.example');
+    const upstream = vi.fn().mockResolvedValue(Response.json({ revision: 1 }, { status: 201 }));
+    vi.stubGlobal('fetch', upstream);
+    const body = JSON.stringify({ expectedRevision: 0, instructions: 'A saved draft' });
+    const tenantId = '11111111-1111-4111-8111-111111111111';
+    const chatbotId = '22222222-2222-4222-8222-222222222222';
+    const params = {
+      params: Promise.resolve({
+        tenantId,
+        path: ['chatbots', chatbotId, 'revisions', 'draft']
+      })
+    };
+    const request = (content: string) =>
+      POST(
+        new NextRequest(
+          'https://app.example/api/tenants/' +
+            tenantId +
+            '/chatbots/' +
+            chatbotId +
+            '/revisions/draft',
+          {
+            method: 'POST',
+            headers: {
+              origin: 'https://app.example',
+              cookie: 'csrf=proof',
+              'x-csrf-token': 'proof',
+              'content-type': 'application/json'
+            },
+            body: content
+          }
+        ),
+        params
+      );
+    try {
+      expect((await request(body)).status).toBe(201);
+      const [url, init] = upstream.mock.calls[0]! as [string, RequestInit];
+      expect(url).toBe(
+        'https://api.example/v1/tenants/' + tenantId + '/chatbots/' + chatbotId + '/revisions/draft'
+      );
+      expect(init.body).toBe(body);
+      expect(init).not.toHaveProperty('duplex');
+      expect((await request('x'.repeat(16385))).status).toBe(413);
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 it('checks admin writes against the canonical external origin even behind a private listener', async () => {

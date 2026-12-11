@@ -259,9 +259,24 @@ try {
     `(()=>{const original=window.fetch.bind(window);window.__memoryPageResult=null;window.fetch=async(...args)=>{const response=await original(...args);if(String(args[0]).includes('/memories?'))window.__memoryPageResult={status:response.status,url:String(args[0]),body:await response.clone().text()};return response}})()`
   );
 
-  await evaluate(
-    `(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.includes('Load more memories'));if(!b)throw Error('pagination control missing');b.click()})()`
+  const moreButton = await evaluate(
+    `(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.includes('Load more memories'));if(!b)throw Error('pagination control missing');b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:b.disabled}})()`
   );
+  assert.equal(moreButton.disabled, false, 'Pagination control is enabled');
+  await send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: moreButton.x,
+    y: moreButton.y,
+    button: 'left',
+    clickCount: 1
+  });
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: moreButton.x,
+    y: moreButton.y,
+    button: 'left',
+    clickCount: 1
+  });
   await until(
     () => evaluate('document.querySelectorAll(".memory-row").length === 101'),
     'Memory load-more did not append the second page',
@@ -420,6 +435,34 @@ try {
       bots[0][control.key] = !current;
     }
     await navigate(new URL('/dashboard/memory', app).href);
+    const instructionsPath = new URL(`/dashboard/chatbots/${bots[0].id}/instructions`, app).href;
+    await navigate(instructionsPath);
+    await until(() => evaluate('document.body.innerText.includes("Assistant instructions")'));
+    const draftText = 'Browser-persisted owner instruction draft';
+    await fill('textarea', draftText);
+    await evaluate(
+      `(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Save draft').click())()`
+    );
+    await until(() => evaluate('document.body.innerText.includes("Draft saved.")'));
+    await navigate(instructionsPath);
+    await until(() =>
+      evaluate(`document.querySelector('textarea')?.value===${JSON.stringify(draftText)}`)
+    );
+    await screenshot(1440, 1000, 'agent-builder-1440.png');
+    await screenshot(768, 1024, 'agent-builder-768.png');
+    await screenshot(390, 844, 'agent-builder-390.png', true);
+    await evaluate('(()=>document.querySelector("form.botform").requestSubmit())()');
+    await until(() => evaluate('document.body.innerText.includes("Instructions published.")'));
+    assert.equal(
+      await evaluate('document.querySelector("textarea")?.value'),
+      draftText,
+      'Publishing applies the saved draft'
+    );
+    assert.equal(
+      await evaluate('document.body.innerText.includes("Saved draft v")'),
+      false,
+      'Publishing removes the owner draft'
+    );
   }
 
   await navigate(new URL('/dashboard/workflows', app).href);
@@ -496,7 +539,10 @@ try {
         'memory-list-390.png',
         'workflow-1440.png',
         'workflow-768.png',
-        'workflow-390.png'
+        'workflow-390.png',
+        'agent-builder-1440.png',
+        'agent-builder-768.png',
+        'agent-builder-390.png'
       ].map((name) => join(screenshots, name)),
       providerBackedAutomaticCapture:
         'UNVERIFIED: disposable smoke tenant has no provider credentials',
