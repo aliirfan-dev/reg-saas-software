@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily RAG+ persistent memory expiry cleanup
+
+[Timer]
+OnCalendar=*-*-* 02:17:00
+RandomizedDelaySec=15min
+Persistent=true
+Unit=rag-memory-cleanup.service
+
+[Install]
+WantedBy=timers.target

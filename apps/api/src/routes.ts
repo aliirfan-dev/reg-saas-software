@@ -54,6 +54,7 @@ import { RagServiceError, type RagService } from './rag-service.js';
 import { listAudit, listTenants, tenantUsage, uuidPattern } from './admin-directory.js';
 import {
   createMemory,
+  createValidatedMemory,
   deleteMemory,
   listMemories,
   memoryInput,
@@ -832,7 +833,9 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           return json(await listMemories(c, actor, { query: search, limit, offset }));
         }
         if (r.method === 'POST' && memoryCollection) {
-          const result = await createMemory(c, actor, body, embedding);
+          const result = parsedMemory.success
+            ? await createValidatedMemory(c, actor, parsedMemory.data, embedding)
+            : await createMemory(c, actor, body, embedding);
           if ('error' in result)
             return json({ error: result.error }, result.error === 'FORBIDDEN' ? 403 : 400);
           return json(result.memory, 201);

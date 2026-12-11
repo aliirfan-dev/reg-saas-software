@@ -1,18 +1,26 @@
 'use client';
 import { useState, useRef } from 'react';
 import { tenantFetch } from '../../../lib/tenant-fetch';
+import {
+  insertWorkflowStep,
+  moveWorkflowStep,
+  removeWorkflowStep,
+  type WorkflowStep
+} from './workflow-editor';
+
 type Flow = {
   id: string;
   name: string;
   state: string;
   revision: number;
-  steps: unknown[];
+  steps: WorkflowStep[];
   trigger_kind: string;
   interval_minutes: number | null;
 };
+type Bot = { id: string; name: string; is_active: boolean; allow_workflow_rag: boolean };
 type Data = {
   flows: Flow[];
-  bots: { id: string; name: string; is_active: boolean; allow_workflow_rag: boolean }[];
+  bots: Bot[];
   runs: {
     id: string;
     name: string;
@@ -23,24 +31,52 @@ type Data = {
     history: unknown[] | null;
   }[];
 };
-const empty = '[\n  {"kind":"approval"},\n  {"kind":"finish"}\n]';
+const empty: WorkflowStep[] = [{ kind: 'approval' }, { kind: 'finish' }];
+const labels: Record<WorkflowStep['kind'], string> = {
+  agent: 'Assistant',
+  branch: 'Condition',
+  approval: 'Owner approval',
+  delay: 'Wait',
+  finish: 'Finish'
+};
+
 export default function Studio({ path, initial }: { path: string; initial: Data }) {
   const [data, setData] = useState(initial),
     [editing, setEditing] = useState<Flow | null>(null),
     [name, setName] = useState(''),
-    [steps, setSteps] = useState(empty),
+    [steps, setSteps] = useState<WorkflowStep[]>(empty),
     [trigger, setTrigger] = useState('manual'),
     [minutes, setMinutes] = useState(60),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
   const request = useRef({ payload: '', id: '' });
+  const eligibleBots = data.bots.filter((bot) => bot.is_active && bot.allow_workflow_rag);
+  const usedBots = new Set(steps.flatMap((step) => (step.kind === 'agent' ? [step.bot] : [])));
+  const availableBots = eligibleBots.filter((bot) => !usedBots.has(bot.id));
+
   function edit(flow: Flow | null, copy = false) {
     setEditing(copy ? null : flow);
     setName(flow ? flow.name + (copy ? ' copy' : '') : '');
-    setSteps(flow ? JSON.stringify(flow.steps, null, 2) : empty);
+    setSteps(flow ? structuredClone(flow.steps) : structuredClone(empty));
     setTrigger(flow?.trigger_kind ?? 'manual');
     setMinutes(flow?.interval_minutes ?? 60);
+    setError('');
+    setNotice('');
+  }
+  function updateStep(index: number, step: WorkflowStep) {
+    setSteps((current) => current.map((value, position) => (position === index ? step : value)));
+  }
+  function addStep(kind: 'agent' | 'branch' | 'delay' | 'approval') {
+    const step: WorkflowStep =
+      kind === 'agent'
+        ? { kind, bot: availableBots[0]?.id ?? '', context: 'question' }
+        : kind === 'branch'
+          ? { kind, contains: '', otherwise: steps.length }
+          : kind === 'delay'
+            ? { kind, seconds: 60 }
+            : { kind };
+    setSteps((current) => insertWorkflowStep(current, step));
   }
   async function send(op: string, body?: unknown) {
     const r = await tenantFetch(
@@ -53,12 +89,18 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
             body: JSON.stringify(body)
           }
     );
-    if (!r.ok)
+    if (!r.ok) {
+      const response = (await r.json().catch(() => ({}))) as { error?: unknown };
+      const code =
+        typeof response.error === 'string' && /^[A-Z_]+$/.test(response.error)
+          ? ` (${response.error})`
+          : '';
       throw new Error(
         r.status === 409
           ? 'The workflow changed or reached its execution limit. Refresh and check the current state.'
-          : 'Request rejected. Check the definition and assistant permissions.'
+          : `Request rejected${code}. Check the definition and assistant permissions.`
       );
+    }
     return r.json();
   }
   async function act(fn: () => Promise<void>) {
@@ -90,39 +132,39 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
           Allow an active assistant to answer workflow questions using its existing knowledge and
           tenant quota.
         </p>
-        {!data.bots.length && <p>Create a chatbot to use an agent step.</p>}
-        {data.bots.map((b) => (
-          <label key={b.id}>
+        {!data.bots.length && <p>Create a chatbot to use an assistant step.</p>}
+        {data.bots.map((bot) => (
+          <label key={bot.id} className="workflow-permission">
             <input
               type="checkbox"
-              disabled={busy || (!b.is_active && !b.allow_workflow_rag)}
-              checked={b.allow_workflow_rag}
-              onChange={(e) => {
-                const allow = e.target.checked;
+              disabled={busy || (!bot.is_active && !bot.allow_workflow_rag)}
+              checked={bot.allow_workflow_rag}
+              onChange={(event) => {
+                const allow = event.target.checked;
                 void act(async () => {
-                  await send('access', { id: b.id, allow });
+                  await send('access', { id: bot.id, allow });
                 });
               }}
             />
-            {b.name} <code>{b.id}</code>
+            {bot.name} <code>{bot.id}</code>
           </label>
         ))}
       </section>
       <section className="panel">
         <h2>{editing ? 'Edit workflow' : 'New workflow'}</h2>
+        <p>Build a bounded sequence. Saving creates a paused version that must be reviewed.</p>
         <form
           className="stack"
-          onSubmit={(e) => {
-            e.preventDefault();
+          onSubmit={(event) => {
+            event.preventDefault();
             void act(async () => {
-              const parsed = JSON.parse(steps);
               await send('save', {
                 ...(editing ? { id: editing.id } : {}),
                 expected: editing?.revision ?? 0,
                 name,
                 trigger,
                 ...(trigger === 'interval' ? { minutes } : {}),
-                steps: parsed
+                steps
               });
               edit(null);
             });
@@ -158,36 +200,186 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
               />
             </label>
           )}
-          <label>
-            Execution steps (JSON)
-            <textarea
-              rows={8}
-              required
-              maxLength={8192}
-              value={steps}
-              onChange={(e) => setSteps(e.target.value)}
-            />
-          </label>
-          <details>
-            <summary>Supported steps</summary>
-            <pre style={{ whiteSpace: 'pre-wrap' }}>
-              {[
-                '{"kind":"agent","bot":"assistant UUID","context":"question"}',
-                '{"kind":"agent","bot":"specialist UUID","context":"previous"}',
-                '{"kind":"branch","contains":"refund","otherwise":3}',
-                '{"kind":"delay","seconds":60}',
-                '{"kind":"approval"}',
-                '{"kind":"finish"}'
-              ].join('\n')}
-            </pre>
-            <p>
-              Use up to 12 steps. Branch targets are forward, zero-based indexes. Each assistant may
-              appear once. Saving pauses automatic triggers until you enable the workflow.
+          <fieldset className="workflow-builder">
+            <legend>Workflow steps</legend>
+            <ol className="workflow-graph">
+              {steps.map((step, index) => (
+                <li key={`${index}-${step.kind}`} className="workflow-node">
+                  <article>
+                    <header className="workflow-node-heading">
+                      <span>Step {index + 1}</span>
+                      <strong>{labels[step.kind]}</strong>
+                      {step.kind !== 'finish' && (
+                        <div className="workflow-node-actions">
+                          <button
+                            type="button"
+                            className="secondary"
+                            aria-label={`Move step ${index + 1} earlier`}
+                            disabled={busy || moveWorkflowStep(steps, index, -1) === steps}
+                            onClick={() =>
+                              setSteps((current) => moveWorkflowStep(current, index, -1))
+                            }
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            aria-label={`Move step ${index + 1} later`}
+                            disabled={busy || moveWorkflowStep(steps, index, 1) === steps}
+                            onClick={() =>
+                              setSteps((current) => moveWorkflowStep(current, index, 1))
+                            }
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            className="danger"
+                            disabled={busy}
+                            onClick={() =>
+                              setSteps((current) => removeWorkflowStep(current, index))
+                            }
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      )}
+                    </header>
+                    {step.kind === 'agent' && (
+                      <div className="workflow-node-fields">
+                        <label>
+                          Authorized assistant
+                          <select
+                            required
+                            value={step.bot}
+                            onChange={(event) =>
+                              updateStep(index, { ...step, bot: event.target.value })
+                            }
+                          >
+                            {!eligibleBots.some((bot) => bot.id === step.bot) && (
+                              <option value="">Choose an authorized assistant</option>
+                            )}
+                            {eligibleBots.map((bot) => (
+                              <option key={bot.id} value={bot.id}>
+                                {bot.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          Context
+                          <select
+                            value={step.context}
+                            onChange={(event) =>
+                              updateStep(index, {
+                                ...step,
+                                context: event.target.value as 'question' | 'previous'
+                              })
+                            }
+                          >
+                            <option value="question">Original question</option>
+                            <option value="previous">Previous assistant result</option>
+                          </select>
+                        </label>
+                      </div>
+                    )}
+                    {step.kind === 'branch' && (
+                      <div className="workflow-node-fields">
+                        <label>
+                          Continue when the text contains
+                          <input
+                            required
+                            maxLength={120}
+                            value={step.contains}
+                            onChange={(event) =>
+                              updateStep(index, { ...step, contains: event.target.value })
+                            }
+                          />
+                        </label>
+                        <label>
+                          Otherwise continue to
+                          <select
+                            value={step.otherwise}
+                            onChange={(event) =>
+                              updateStep(index, { ...step, otherwise: Number(event.target.value) })
+                            }
+                          >
+                            {steps.slice(index + 1).map((target, offset) => {
+                              const targetIndex = index + 1 + offset;
+                              return (
+                                <option key={targetIndex} value={targetIndex}>
+                                  Step {targetIndex + 1}: {labels[target.kind]}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                      </div>
+                    )}
+                    {step.kind === 'delay' && (
+                      <label>
+                        Wait seconds (1–3600)
+                        <input
+                          type="number"
+                          required
+                          min={1}
+                          max={3600}
+                          value={step.seconds}
+                          onChange={(event) =>
+                            updateStep(index, { ...step, seconds: Number(event.target.value) })
+                          }
+                        />
+                      </label>
+                    )}
+                    {step.kind === 'approval' && (
+                      <p>An owner must approve before the next step can run.</p>
+                    )}
+                    {step.kind === 'finish' && <p>Execution ends here.</p>}
+                  </article>
+                </li>
+              ))}
+            </ol>
+            <div className="workflow-add" aria-label="Add workflow step">
+              <button
+                type="button"
+                disabled={busy || steps.length >= 12}
+                onClick={() => addStep('agent')}
+              >
+                Add assistant
+              </button>
+              <button
+                type="button"
+                disabled={busy || steps.length >= 12}
+                onClick={() => addStep('branch')}
+              >
+                Add condition
+              </button>
+              <button
+                type="button"
+                disabled={busy || steps.length >= 12}
+                onClick={() => addStep('delay')}
+              >
+                Add wait
+              </button>
+              <button
+                type="button"
+                disabled={busy || steps.length >= 12}
+                onClick={() => addStep('approval')}
+              >
+                Add approval
+              </button>
+            </div>
+            <p className="workflow-hint">
+              Up to 12 steps; branch destinations must point forward. Assistants run once per
+              workflow and use the workspace’s configured quota.
             </p>
-          </details>
-          <button disabled={busy}>Save version</button>
+          </fieldset>
+          <button disabled={busy || steps.length < 1 || steps.length > 12}>
+            {busy ? 'Saving…' : 'Save paused version'}
+          </button>
           {editing && (
-            <button type="button" onClick={() => edit(null)}>
+            <button type="button" className="secondary" disabled={busy} onClick={() => edit(null)}>
               Cancel editing
             </button>
           )}
@@ -196,43 +388,48 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
       <section className="panel">
         <h2>Workflows</h2>
         {!data.flows.length && <p>No workflows yet.</p>}
-        {data.flows.map((f) => (
-          <article key={f.id}>
-            <h3>{f.name}</h3>
+        {data.flows.map((flow) => (
+          <article key={flow.id} className="workflow-summary">
+            <h3>{flow.name}</h3>
             <p>
-              {f.state} · version {f.revision}
+              {flow.state} · version {flow.revision}
             </p>
-            <button onClick={() => edit(f, true)}>Duplicate</button>
-            {f.state !== 'archived' && (
+            <button className="secondary" onClick={() => edit(flow, true)}>
+              Duplicate
+            </button>
+            {flow.state !== 'archived' && (
               <>
-                <button onClick={() => edit(f)}>Edit</button>
-                <button
-                  disabled={busy}
-                  onClick={() => manage(f.id, f.state === 'active' ? 'paused' : 'active')}
-                >
-                  {f.state === 'active' ? 'Pause' : 'Enable'}
+                <button className="secondary" onClick={() => edit(flow)}>
+                  Edit
                 </button>
                 <button
                   disabled={busy}
+                  onClick={() => manage(flow.id, flow.state === 'active' ? 'paused' : 'active')}
+                >
+                  {flow.state === 'active' ? 'Pause' : 'Enable'}
+                </button>
+                <button
+                  className="danger"
+                  disabled={busy}
                   onClick={() => {
                     if (confirm('Archive this workflow and cancel its unfinished runs?'))
-                      manage(f.id, 'archived');
+                      manage(flow.id, 'archived');
                   }}
                 >
                   Archive
                 </button>
               </>
             )}
-            {f.state === 'active' && (
+            {flow.state === 'active' && (
               <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const question = String(new FormData(e.currentTarget).get('question'));
-                  const payload = JSON.stringify([f.id, question]);
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const question = String(new FormData(event.currentTarget).get('question'));
+                  const payload = JSON.stringify([flow.id, question]);
                   if (request.current.payload !== payload)
                     request.current = { payload, id: crypto.randomUUID() };
                   void act(async () => {
-                    await send('run', { id: f.id, question, requestId: request.current.id });
+                    await send('run', { id: flow.id, question, requestId: request.current.id });
                     request.current.payload = '';
                   });
                 }}
@@ -249,32 +446,36 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
       </section>
       <section className="panel">
         <h2>Recent executions</h2>
-        <button disabled={busy} onClick={() => void act(async () => {})}>
+        <button className="secondary" disabled={busy} onClick={() => void act(async () => {})}>
           Refresh status
         </button>
         {!data.runs.length && <p>No executions yet.</p>}
-        {data.runs.map((r) => (
-          <article key={r.id}>
-            <h3>{r.name}</h3>
+        {data.runs.map((run) => (
+          <article key={run.id} className="workflow-summary">
+            <h3>{run.name}</h3>
             <p>
-              {r.state} · step {r.step + 1} {r.error}
+              {run.state} · step {run.step + 1} {run.error}
             </p>
-            {r.result?.answer && <p>{r.result.answer}</p>}
-            {r.history && (
+            {run.result?.answer && <p>{run.result.answer}</p>}
+            {run.history && (
               <details>
                 <summary>Execution history</summary>
                 <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                  {JSON.stringify(r.history, null, 2)}
+                  {JSON.stringify(run.history, null, 2)}
                 </pre>
               </details>
             )}
-            {r.state === 'approval' && (
-              <button disabled={busy} onClick={() => manage(r.id, 'approve')}>
+            {run.state === 'approval' && (
+              <button disabled={busy} onClick={() => manage(run.id, 'approve')}>
                 Approve next step
               </button>
             )}
-            {['approval', 'queued', 'calling'].includes(r.state) && (
-              <button disabled={busy} onClick={() => manage(r.id, 'cancel')}>
+            {['approval', 'queued', 'calling'].includes(run.state) && (
+              <button
+                className="secondary"
+                disabled={busy}
+                onClick={() => manage(run.id, 'cancel')}
+              >
                 Cancel run
               </button>
             )}

@@ -1,0 +1,27 @@
+[Unit]
+Description=Remove expired RAG+ persistent memory records
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=rag-runtime
+Group=rag-runtime
+WorkingDirectory=/opt/rag
+EnvironmentFile=/etc/rag/memory-cleanup.env
+ExecStart=/usr/bin/pnpm run memories:cleanup
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=30min

@@ -3,6 +3,7 @@ Requires Python cryptography, Docker with pgvector:pg16 and redis:7-alpine, and 
 No host DNS, global trust store, external provider or existing data is used.
 """
 import contextlib
+import base64
 import datetime
 import http.client
 import http.server
@@ -79,7 +80,7 @@ def proxy(stack, ctx, target):
             finally:
                 upstream.close()
 
-        do_GET = do_POST = forward
+        do_GET = do_POST = do_PATCH = do_DELETE = forward
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
@@ -99,6 +100,7 @@ def main():
         ctx, pem = certificate(directory)
         client = ssl.create_default_context(cafile=str(pem))
         pg_password, runtime_password = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        test_encryption_key = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
         safe = {k:v for k,v in os.environ.items() if k.upper() in
                 ("PATH","SYSTEMROOT","TEMP","TMP","USERPROFILE","HOME","COMSPEC","PATHEXT","WINDIR","LOCALAPPDATA","APPDATA")}
         env = {**safe, "POSTGRES_PASSWORD": pg_password}
@@ -125,8 +127,14 @@ def main():
         docker("exec","-i",pg,"psql","-v","ON_ERROR_STOP=1","-U","postgres","-d","web_smoke",
                input="CREATE ROLE rag_runtime LOGIN PASSWORD '" + runtime_password + "';")
         migration = "postgresql://postgres:" + pg_password + "@127.0.0.1:" + pgport + "/web_smoke"
+        runtime_database = "postgresql://rag_runtime:" + runtime_password + "@127.0.0.1:" + pgport + "/web_smoke"
         subprocess.run([pnpm,"run","db:migrate"],env={**env,"MIGRATION_DATABASE_URL":migration},check=True,
                        stdout=subprocess.DEVNULL)
+        if os.environ.get("MEMORY_BROWSER_ONLY") != "1":
+            subprocess.run([pnpm,"exec","vitest","run","--maxWorkers=1"],
+                           env={**env,"DATABASE_URL":runtime_database,"MIGRATION_DATABASE_URL":migration,
+                                "QUEUE_URL":"redis://127.0.0.1:"+redisport+"/1","NODE_ENV":"test",
+                                "CREDENTIAL_ENCRYPTION_KEY":test_encryption_key},check=True)
         webport, apiport = port(), port()
         while webport == apiport:
             apiport = port()
@@ -184,6 +192,12 @@ def main():
             status,html,_=request(path,cookies=cookies)
             assert status==200 and title in html,path
         subprocess.run(["node", "scripts/mcp.browser.mjs"], env={**safe, **base, "NODE_EXTRA_CA_CERTS": str(pem), "MCP_BROWSER_SMOKE": "1"}, check=True)
+        screenshot_dir = Path(os.environ.get("MEMORY_ACCEPTANCE_SCREENSHOTS",
+                           str(Path.home() / "Documents" / "Codex" / ("memory-acceptance-" + release[:12]))))
+        subprocess.run(["node", "--import", "tsx", "scripts/memory.browser.mjs"], env={**safe, **base,
+                       "NODE_EXTRA_CA_CERTS": str(pem), "MEMORY_BROWSER_SMOKE": "1",
+                       "MEMORY_SMOKE_DATABASE_URL": runtime_database,
+                       "MEMORY_ACCEPTANCE_SCREENSHOTS": str(screenshot_dir)}, check=True)
         print("PASS production Next startup, TLS hostname verification, static JS, protected redirect, API auth, hostile origin rejection, registration, authenticated webhook, workflow demo and MCP browser screens.")
 
 

@@ -184,7 +184,7 @@ export default function MemoryManager({
           Save only information you are authorized to share with the configured AI provider. Each
           save requires your confirmation and an expiry date no more than one year away.
         </p>
-        <form className="botform" onSubmit={save}>
+        <form className="botform memory-form" onSubmit={save}>
           <label>
             Memory scope
             <select
@@ -216,7 +216,7 @@ export default function MemoryManager({
               onChange={(event) => setTitle(event.target.value)}
             />
           </label>
-          <label>
+          <label className="memory-content">
             Memory
             <textarea
               required

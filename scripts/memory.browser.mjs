@@ -1,0 +1,533 @@
+/* global process, fetch, WebSocket, console, URL, Buffer */
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import dns from 'node:dns';
+import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+if (process.env.MEMORY_BROWSER_SMOKE !== '1')
+  throw new Error('Disposable memory browser acceptance only');
+const originalLookup = dns.lookup;
+dns.lookup = function (host, ...args) {
+  return originalLookup.call(
+    this,
+    host === 'api.rag.test' || host === 'console.rag.test' ? '127.0.0.1' : host,
+    ...args
+  );
+};
+const app = new URL(process.env.APP_BASE_URL ?? '');
+const api = new URL(process.env.API_BASE_URL ?? '');
+if (
+  app.protocol !== 'https:' ||
+  app.hostname !== 'console.rag.test' ||
+  api.protocol !== 'https:' ||
+  api.hostname !== 'api.rag.test' ||
+  !process.env.NODE_EXTRA_CA_CERTS
+)
+  throw new Error('Local production smoke origins and CA are required');
+
+const chromePath =
+  process.env.CHROME_PATH ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const profile = await mkdtemp(join(tmpdir(), 'rag-memory-chrome-'));
+const screenshots = resolve(
+  process.env.MEMORY_ACCEPTANCE_SCREENSHOTS ?? join(tmpdir(), 'rag-memory-acceptance')
+);
+await mkdir(screenshots, { recursive: true });
+const chrome = spawn(
+  chromePath,
+  [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-first-run',
+    '--no-proxy-server',
+    '--ignore-certificate-errors',
+    '--host-resolver-rules=MAP console.rag.test 127.0.0.1,MAP api.rag.test 127.0.0.1',
+    '--remote-debugging-port=0',
+    '--user-data-dir=' + profile,
+    'about:blank'
+  ],
+  { stdio: 'ignore' }
+);
+let socket;
+try {
+  async function until(check, message = 'Chrome memory acceptance timed out', diagnostic) {
+    for (let i = 0; i < 120; i++) {
+      const result = await check();
+      if (result) return result;
+      await sleep(250);
+    }
+    const details = diagnostic ? await diagnostic() : undefined;
+    throw new Error(message + (details ? ': ' + JSON.stringify(details) : ''));
+  }
+  const port = await until(async () => {
+    try {
+      return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split(/\r?\n/)[0];
+    } catch {
+      return false;
+    }
+  }, 'Chrome did not start');
+  const tabs = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+  socket = new WebSocket(tabs.find((tab) => tab.type === 'page').webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.onopen = resolve;
+    socket.onerror = reject;
+  });
+
+  let sequence = 0;
+  const pending = new Map();
+  const browserErrors = [];
+  let lastMemoryResponse;
+  const memoryRequestIds = new Set();
+  const workflowRequestIds = new Set();
+  let lastWorkflowResponse;
+  socket.onmessage = (event) => {
+    const packet = JSON.parse(event.data);
+    if (packet.method === 'Runtime.exceptionThrown')
+      browserErrors.push(packet.params.exceptionDetails.text);
+    if (
+      packet.method === 'Network.requestWillBeSent' &&
+      ['POST', 'PATCH', 'DELETE'].includes(packet.params.request.method) &&
+      /\/memories(?:\/[a-z0-9-]+)?$/i.test(new URL(packet.params.request.url).pathname)
+    ) {
+      memoryRequestIds.add(packet.params.requestId);
+    }
+    if (
+      packet.method === 'Network.requestWillBeSent' &&
+      packet.params.request.method === 'POST' &&
+      new URL(packet.params.request.url).pathname.endsWith('/workflows/save')
+    )
+      workflowRequestIds.add(packet.params.requestId);
+    if (
+      packet.method === 'Network.responseReceived' &&
+      memoryRequestIds.has(packet.params.requestId)
+    )
+      lastMemoryResponse = {
+        status: packet.params.response.status,
+        mimeType: packet.params.response.mimeType,
+        url: new URL(packet.params.response.url).pathname
+      };
+    if (
+      packet.method === 'Network.responseReceived' &&
+      workflowRequestIds.has(packet.params.requestId)
+    )
+      lastWorkflowResponse = {
+        status: packet.params.response.status,
+        url: new URL(packet.params.response.url).pathname,
+        mimeType: packet.params.response.mimeType,
+        requestId: packet.params.requestId
+      };
+    if (packet.id) {
+      pending.get(packet.id)?.(packet);
+      pending.delete(packet.id);
+    }
+  };
+  const send = (method, params = {}) =>
+    new Promise((resolve) => {
+      pending.set(++sequence, resolve);
+      socket.send(JSON.stringify({ id: sequence, method, params }));
+    }).then((packet) => {
+      if (packet.error) throw new Error('Chrome DevTools command failed: ' + method);
+      return packet.result;
+    });
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Network.enable');
+  await send('Page.setLifecycleEventsEnabled', { enabled: true });
+  let dialogOpen = false;
+  socket.addEventListener('message', (event) => {
+    const packet = JSON.parse(event.data);
+    if (packet.method === 'Page.javascriptDialogOpening') dialogOpen = true;
+  });
+  const evaluate = async (expression) =>
+    (
+      await send('Runtime.evaluate', {
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+        userGesture: true
+      })
+    ).result.value;
+  const navigate = async (url) => {
+    await send('Page.navigate', { url });
+    await until(() => evaluate('document.readyState === "complete"'));
+  };
+  const id = randomUUID();
+  const email = 'memory-browser-' + id + '@example.invalid';
+  const password = 'Memory-' + randomUUID() + '-aA1';
+  const registration = await fetch(api.origin + '/v1/auth/register', {
+    method: 'POST',
+    headers: { origin: app.origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ workspace: 'Memory browser ' + id, email, password })
+  });
+  assert.ok([200, 201].includes(registration.status), 'Disposable fixture registration');
+  const sessionCookies = registration.headers.getSetCookie().map((line) => line.split(';', 1)[0]);
+  const cookieHeader = sessionCookies.join('; ');
+  const cookieValue = (name) =>
+    sessionCookies.find((cookie) => cookie.startsWith(name + '='))?.slice(name.length + 1);
+  assert.ok(cookieValue('csrf'), 'Registration should issue CSRF proof');
+  const meResponse = await fetch(api.origin + '/v1/me', { headers: { cookie: cookieHeader } });
+  assert.equal(meResponse.status, 200);
+  const identity = await meResponse.json();
+  const tenantId = identity.memberships[0]?.tenantId;
+  assert.ok(tenantId, 'Registration should assign a workspace');
+
+  // Use a checked loopback-only disposable DB connection for fixture setup. It avoids brittle
+  // shell/PowerShell quoting and API rate limits while leaving product operations to Chrome.
+  const databaseUrl = new URL(process.env.MEMORY_SMOKE_DATABASE_URL ?? '');
+  assert.equal(databaseUrl.protocol, 'postgresql:');
+  assert.ok(['127.0.0.1', 'localhost', '::1'].includes(databaseUrl.hostname));
+  assert.equal(databaseUrl.pathname, '/web_smoke');
+  const { Pool } = await import('pg');
+  const fixturePool = new Pool({ connectionString: databaseUrl.href, max: 1 });
+  const fixtureClient = await fixturePool.connect();
+  try {
+    await fixtureClient.query('BEGIN');
+    await fixtureClient.query(
+      "SELECT set_config('app.tenant_id',$1,true),set_config('app.user_id',$2,true)",
+      [tenantId, identity.userId]
+    );
+    await fixtureClient.query(
+      `INSERT INTO agent_memories(tenant_id,memory_scope,owner_user_id,title,content,expires_at,consented_by,created_by)
+       SELECT app_tenant_id(),'user',app_user_id(),
+              'Pagination fixture '||lpad(g::text,3,'0'),
+              'Browser fixture content '||g::text,
+              now()+interval '30 days',app_user_id(),app_user_id()
+         FROM generate_series(0,100) AS g`
+    );
+    await fixtureClient.query('COMMIT');
+  } catch (error) {
+    await fixtureClient.query('ROLLBACK');
+    throw error;
+  } finally {
+    fixtureClient.release();
+    await fixturePool.end();
+  }
+
+  for (const cookie of sessionCookies) {
+    const equal = cookie.indexOf('=');
+    const name = cookie.slice(0, equal);
+    const value = cookie.slice(equal + 1);
+    const result = await send('Network.setCookie', {
+      name,
+      value,
+      url: app.origin + '/',
+      path: '/',
+      secure: true,
+      httpOnly: name === 'session',
+      sameSite: 'Lax'
+    });
+    assert.equal(result.success, true, 'Chrome must accept the temporary account cookie');
+  }
+  await navigate(new URL('/dashboard/memory', app).href);
+  await until(() => evaluate('document.body.innerText.includes("Persistent memory")'));
+  await until(() => evaluate('document.querySelectorAll(".memory-row").length === 100'));
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+
+  const screenshot = async (width, height, name, mobile = false) => {
+    await send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile,
+      screenWidth: width,
+      screenHeight: height
+    });
+    await until(() => evaluate('document.documentElement.scrollWidth <= innerWidth'));
+    const { data } = await send('Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      captureBeyondViewport: false
+    });
+    await writeFile(join(screenshots, name), Buffer.from(data, 'base64'));
+  };
+  await screenshot(1440, 1000, 'memory-1440.png');
+  await screenshot(768, 1024, 'memory-768.png');
+  await screenshot(390, 844, 'memory-390.png', true);
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 1000,
+    deviceScaleFactor: 1,
+    mobile: false,
+    screenWidth: 1440,
+    screenHeight: 1000
+  });
+  await evaluate(
+    `(()=>{const original=window.fetch.bind(window);window.__memoryPageResult=null;window.fetch=async(...args)=>{const response=await original(...args);if(String(args[0]).includes('/memories?'))window.__memoryPageResult={status:response.status,url:String(args[0]),body:await response.clone().text()};return response}})()`
+  );
+
+  await evaluate(
+    `(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.includes('Load more memories'));if(!b)throw Error('pagination control missing');b.click()})()`
+  );
+  await until(
+    () => evaluate('document.querySelectorAll(".memory-row").length === 101'),
+    'Memory load-more did not append the second page',
+    () =>
+      evaluate(
+        '({rows:document.querySelectorAll(".memory-row").length,error:document.querySelector("[role=alert]")?.innerText,button:[...document.querySelectorAll("button")].find(x=>x.textContent.includes("Load more"))?.innerText,result:window.__memoryPageResult})'
+      )
+  );
+  // The fixture has 101 records; the browser confirms the second page appends exactly one row.
+  const paginated = await evaluate('document.querySelectorAll(".memory-row").length');
+  assert.equal(paginated, 101, 'Load-more appends the remaining record');
+  const moreStatus = await evaluate('document.body.innerText.includes("Load more memories")');
+  assert.equal(moreStatus, false, 'No extra page after all 101 rows are loaded');
+
+  const fill = async (selector, value) => {
+    const expression = `(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('missing '+${JSON.stringify(selector)});const p=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true})()`;
+    assert.equal(await evaluate(expression), true);
+  };
+  await fill('input[required]:not([type="datetime-local"])', 'Browser acceptance preference');
+  await fill('textarea[required]', 'The browser acceptance fixture prefers concise answers.');
+  await evaluate('(()=>document.querySelector("input[type=checkbox][required]").click())()');
+  await evaluate(
+    '(()=>{const f=[...document.querySelectorAll("form")].find(x=>x.querySelector("textarea[required]"));f.querySelector("button[type=submit],button:not([type])").click()})()'
+  );
+  await until(
+    () => evaluate('!!document.querySelector(".success,[role=alert]")'),
+    'Memory create did not finish',
+    () =>
+      evaluate(
+        '({notice:document.querySelector(".success")?.innerText,error:document.querySelector("[role=alert]")?.innerText,title:document.querySelector("input[required]:not([type=datetime-local])")?.value,content:document.querySelector("textarea[required]")?.value,expires:document.querySelector("input[type=datetime-local]")?.value,consent:document.querySelector("input[type=checkbox][required]")?.checked,disabled:document.querySelector("button[type=submit],button:not([type])")?.disabled})'
+      )
+  );
+  const saveState = await evaluate(
+    '({text:document.body.innerText.slice(0,1600),success:[...document.querySelectorAll(".success")].map(e=>e.innerText),alerts:[...document.querySelectorAll("[role=alert]")].map(e=>e.innerText),title:document.querySelector("input[required]:not([type=datetime-local])")?.value,consent:document.querySelector("input[type=checkbox][required]")?.checked})'
+  );
+  assert.ok(
+    saveState.success.some((message) => message.includes('Memory saved')),
+    'The browser form should persist an approved memory: ' + JSON.stringify(saveState.alerts)
+  );
+  assert.equal(
+    await evaluate('document.body.innerText.includes("Browser acceptance preference")'),
+    true
+  );
+
+  await fill('input[type="search"]', 'Browser acceptance preference');
+  await evaluate(
+    '(()=>[...document.querySelectorAll("form")].find(f=>f.querySelector("input[type=search]")).requestSubmit())()'
+  );
+  await until(() => evaluate('document.querySelectorAll(".memory-row").length === 1'));
+  await evaluate(
+    'window.scrollTo(0,document.querySelector(".table").getBoundingClientRect().top+window.scrollY)'
+  );
+  await screenshot(1440, 1000, 'memory-list-1440.png');
+  await screenshot(768, 1024, 'memory-list-768.png');
+  await screenshot(390, 844, 'memory-list-390.png', true);
+  await evaluate(
+    '(()=>[...document.querySelectorAll(".memory-row button")].find(b=>b.textContent.trim()==="Edit").click())()'
+  );
+  await fill(
+    'input[required]:not([type="datetime-local"])',
+    'Edited browser acceptance preference'
+  );
+  await evaluate(
+    '(()=>{document.querySelector("input[type=checkbox][required]").click();const f=[...document.querySelectorAll("form")].find(x=>x.querySelector("textarea[required]"));f.querySelector("button[type=submit],button:not([type])").click()})()'
+  );
+  await until(
+    () => evaluate('document.body.innerText.includes("Memory updated")'),
+    'Memory edit did not complete',
+    async () => ({
+      ...(await evaluate(
+        '({error:document.querySelector("[role=alert]")?.innerText,title:document.querySelector("input[required]:not([type=datetime-local])")?.value,expires:document.querySelector("input[type=datetime-local]")?.value,consent:document.querySelector("input[type=checkbox][required]")?.checked})'
+      )),
+      response: lastMemoryResponse
+    })
+  );
+  assert.equal(
+    await evaluate('document.body.innerText.includes("Edited browser acceptance preference")'),
+    true
+  );
+  const deleteClick = evaluate(
+    '(()=>[...document.querySelectorAll(".memory-row button")].find(b=>b.textContent.trim()==="Delete").click())()'
+  );
+  await until(() => dialogOpen);
+  await send('Page.handleJavaScriptDialog', { accept: true });
+  await deleteClick;
+  await until(() => evaluate('document.body.innerText.includes("Memory deleted")'));
+  assert.equal(
+    await evaluate('document.body.innerText.includes("Edited browser acceptance preference")'),
+    false
+  );
+
+  const foreignId = randomUUID();
+  const otherRegistration = await fetch(api.origin + '/v1/auth/register', {
+    method: 'POST',
+    headers: { origin: app.origin, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      workspace: 'Memory isolation ' + foreignId,
+      email: `memory-isolation-${foreignId}@example.invalid`,
+      password: 'Isolation-' + randomUUID() + '-zA3'
+    })
+  });
+  assert.ok([200, 201].includes(otherRegistration.status));
+  const otherCookies = otherRegistration.headers
+    .getSetCookie()
+    .map((line) => line.split(';', 1)[0]);
+  const otherIdentity = await (
+    await fetch(api.origin + '/v1/me', { headers: { cookie: otherCookies.join('; ') } })
+  ).json();
+  const otherTenant = otherIdentity.memberships[0]?.tenantId;
+  assert.ok(otherTenant && otherTenant !== tenantId);
+  const denied = await evaluate(
+    `fetch(${JSON.stringify(`/api/tenants/${otherTenant}/memories`)},{credentials:'same-origin'}).then(r=>r.status)`
+  );
+  assert.equal(denied, 403, 'A browser session cannot list another tenant memories');
+
+  const chatbots = await fetch(api.origin + `/v1/tenants/${tenantId}/chatbots`, {
+    headers: { cookie: cookieHeader }
+  });
+  assert.equal(chatbots.status, 200);
+  let bots = await chatbots.json();
+  if (!bots.length) {
+    const created = await fetch(api.origin + `/v1/tenants/${tenantId}/chatbots`, {
+      method: 'POST',
+      headers: {
+        origin: app.origin,
+        cookie: cookieHeader,
+        'x-csrf-token': cookieValue('csrf'),
+        'content-type': 'application/json'
+      },
+      body: JSON.stringify({ name: 'Memory consent acceptance' })
+    });
+    if (created.ok) bots = [await created.json()];
+  }
+  if (bots.length) {
+    const settingsPath = new URL('/dashboard/chatbots', app).href;
+    const controls = [
+      { label: 'Workspace memory', key: 'workspace_memory_enabled' },
+      { label: 'Personal memory', key: 'personal_memory_enabled' },
+      { label: 'Opt-in extraction', key: 'auto_memory_capture_enabled' }
+    ];
+    for (const control of controls) {
+      await navigate(settingsPath);
+      const current = bots[0][control.key] === true;
+      const label = `${control.label}: ${current ? 'On' : 'Off'}`;
+      const visible = await evaluate('document.body.innerText');
+      assert.ok(visible.includes(label), `${control.label} setting is visible`);
+      await evaluate(
+        `(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(label)}).click())()`
+      );
+      await navigate(settingsPath);
+      const persisted = await evaluate('document.body.innerText');
+      assert.ok(
+        persisted.includes(`${control.label}: ${current ? 'Off' : 'On'}`),
+        `${control.label} setting persists after refresh`
+      );
+      bots[0][control.key] = !current;
+    }
+    await navigate(new URL('/dashboard/memory', app).href);
+  }
+
+  await navigate(new URL('/dashboard/workflows', app).href);
+  await until(() => evaluate('document.body.innerText.includes("Workflow steps")'));
+  const workflowName = 'Chrome visual workflow ' + randomUUID().slice(0, 8);
+  await fill('form.stack input[maxlength="100"]', workflowName);
+  await evaluate(
+    '(()=>[...document.querySelectorAll(".workflow-add button")].find(b=>b.textContent.trim()==="Add condition").click())()'
+  );
+  await fill('fieldset.workflow-builder input[required]', 'refund');
+  await evaluate(
+    `(()=>{const original=window.fetch.bind(window);window.__workflowResult=null;window.fetch=async(...args)=>{const response=await original(...args);if(String(args[0]).includes('/workflows/save'))window.__workflowResult={status:response.status,body:await response.clone().text()};return response}})()`
+  );
+  await evaluate('(()=>document.querySelector("form.stack").requestSubmit())()');
+  await until(
+    () => evaluate(`document.body.innerText.includes(${JSON.stringify(workflowName)})`),
+    'Visual workflow did not save',
+    async () => {
+      const page = await evaluate(
+        '({alert:document.querySelector("[role=alert]")?.innerText,notice:document.querySelector("[role=status]")?.innerText,nodes:document.querySelectorAll(".workflow-node").length,result:window.__workflowResult})'
+      );
+      if (!lastWorkflowResponse) return page;
+      const response = await send('Network.getResponseBody', {
+        requestId: lastWorkflowResponse.requestId
+      }).catch((error) => ({ error: String(error) }));
+      const request = await send('Network.getRequestPostData', {
+        requestId: lastWorkflowResponse.requestId
+      }).catch(() => null);
+      return {
+        ...page,
+        workflowStatus: lastWorkflowResponse.status,
+        workflowUrl: lastWorkflowResponse.url,
+        workflowMimeType: lastWorkflowResponse.mimeType,
+        workflowError: response?.body ?? null,
+        workflowBodyError: response?.error ?? null,
+        workflowRequest: request?.postData ?? null
+      };
+    }
+  );
+  await evaluate(
+    `(()=>{const row=[...document.querySelectorAll('.workflow-summary')].find(x=>x.querySelector('h3')?.textContent===${JSON.stringify(workflowName)});if(!row)throw Error('saved workflow row missing');[...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='Edit').click()})()`
+  );
+  await until(() => evaluate('document.querySelectorAll(".workflow-node").length === 3'));
+  await screenshot(1440, 1000, 'workflow-1440.png');
+  await screenshot(768, 1024, 'workflow-768.png');
+  await screenshot(390, 844, 'workflow-390.png', true);
+  await evaluate(
+    `(()=>[...document.querySelectorAll(".workflow-summary button")].find(b=>b.textContent.trim()==="Enable").click())()`
+  );
+  await until(() => evaluate('document.body.innerText.includes("Queue run")'));
+  await fill('input[name="question"]', 'Acceptance-only queued workflow');
+  await evaluate('(()=>document.querySelector("input[name=question]").form.requestSubmit())()');
+  await until(() => evaluate('document.body.innerText.includes("queued · step 1")'));
+  await evaluate(
+    '(()=>[...document.querySelectorAll(".workflow-summary button")].find(b=>b.textContent.trim()==="Cancel run").click())()'
+  );
+  await until(() => evaluate('document.body.innerText.includes("cancelled · step 1")'));
+
+  assert.deepEqual(browserErrors, [], 'No browser runtime errors');
+  console.log(
+    JSON.stringify({
+      result: 'PASS',
+      browser: 'Chrome headless in disposable profile',
+      tenantIsolation: 'foreign tenant memory list returned 403',
+      memoryManagement: 'create, search, edit, consent and delete exercised in browser',
+      visualWorkflow:
+        'created, enabled, queued and cancelled a persisted workflow through the browser',
+      screenshots: [
+        'memory-1440.png',
+        'memory-768.png',
+        'memory-390.png',
+        'memory-list-1440.png',
+        'memory-list-768.png',
+        'memory-list-390.png',
+        'workflow-1440.png',
+        'workflow-768.png',
+        'workflow-390.png'
+      ].map((name) => join(screenshots, name)),
+      providerBackedAutomaticCapture:
+        'UNVERIFIED: disposable smoke tenant has no provider credentials',
+      errors: browserErrors.length
+    })
+  );
+} finally {
+  socket?.close();
+  if (process.platform === 'win32' && chrome.pid) {
+    await new Promise((resolve) => {
+      const killer = spawn('taskkill', ['/PID', String(chrome.pid), '/T', '/F'], {
+        stdio: 'ignore'
+      });
+      killer.once('error', resolve);
+      killer.once('exit', resolve);
+    });
+  } else {
+    chrome.kill();
+    if (chrome.exitCode === null) await once(chrome, 'exit');
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rm(profile, { recursive: true, force: true });
+      break;
+    } catch (error) {
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code) || attempt >= 39) {
+        console.error('Temporary Chrome profile cleanup failed.');
+        process.exitCode = 1;
+        break;
+      }
+      await sleep(250);
+    }
+  }
+}

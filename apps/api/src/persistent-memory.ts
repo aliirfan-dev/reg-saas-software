@@ -17,6 +17,7 @@ export const memoryInput = z
 
 export type MemoryActor = { userId: string; canManageWorkspace: boolean };
 export type MemoryEmbedding = { provider: string; model: string; vector: number[] };
+type ValidMemoryInput = z.infer<typeof memoryInput>;
 
 const extractedFactsSchema = z
   .object({
@@ -112,9 +113,16 @@ export async function createMemory(
   embedding: MemoryEmbedding | null = null
 ) {
   const parsed = memoryInput.safeParse(raw);
-  if (!parsed.success || !validExpiry(parsed.data.expiresAt))
-    return { error: 'INVALID_MEMORY' as const };
-  const value = parsed.data;
+  if (!parsed.success) return { error: 'INVALID_MEMORY' as const };
+  return createValidatedMemory(client, actor, parsed.data, embedding);
+}
+
+export async function createValidatedMemory(
+  client: ScopedClient,
+  actor: MemoryActor,
+  value: ValidMemoryInput,
+  embedding: MemoryEmbedding | null = null
+) {
   if (value.scope === 'workspace' && !actor.canManageWorkspace)
     return { error: 'FORBIDDEN' as const };
   const result = await client.query(

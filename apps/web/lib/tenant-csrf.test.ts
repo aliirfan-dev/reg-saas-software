@@ -69,6 +69,59 @@ describe('tenant write proxy', () => {
       vi.unstubAllEnvs();
     }
   });
+  it('forwards bounded workflow JSON intact instead of streaming an unreadable body', async () => {
+    vi.stubEnv('APP_BASE_URL', 'https://app.example');
+    vi.stubEnv('API_BASE_URL', 'https://api.example');
+    const upstream = vi.fn().mockResolvedValue(Response.json({ id: 'workflow' }, { status: 201 }));
+    vi.stubGlobal('fetch', upstream);
+    const definition = JSON.stringify({
+      expected: 0,
+      name: 'Browser workflow',
+      trigger: 'manual',
+      steps: [
+        { kind: 'approval' },
+        { kind: 'branch', contains: 'refund', otherwise: 2 },
+        { kind: 'finish' }
+      ]
+    });
+    const params = {
+      params: Promise.resolve({
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        path: ['workflows', 'save']
+      })
+    };
+    const request = (body: string) =>
+      POST(
+        new NextRequest(
+          'https://app.example/api/tenants/11111111-1111-4111-8111-111111111111/workflows/save',
+          {
+            method: 'POST',
+            headers: {
+              origin: 'https://app.example',
+              cookie: 'csrf=proof',
+              'x-csrf-token': 'proof',
+              'content-type': 'application/json'
+            },
+            body
+          }
+        ),
+        params
+      );
+    try {
+      expect((await request(definition)).status).toBe(201);
+      const [url, init] = upstream.mock.calls[0]! as [string, RequestInit];
+      expect(url).toBe(
+        'https://api.example/v1/tenants/11111111-1111-4111-8111-111111111111/workflows/save'
+      );
+      expect(init.body).toBe(definition);
+      expect(init).not.toHaveProperty('duplex');
+      expect((await request('x'.repeat(16385))).status).toBe(413);
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 it('checks admin writes against the canonical external origin even behind a private listener', async () => {

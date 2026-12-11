@@ -19,7 +19,17 @@ async function forward(r: NextRequest, params: Promise<{ tenantId: string; path:
     cache: 'no-store',
     signal: r.signal
   };
-  if (method === 'POST' && path.join('/') === 'mcp/revoke') {
+  if (
+    ['POST', 'PATCH'].includes(method) &&
+    (path.join('/') === 'memories' ||
+      /^memories\/[a-z0-9-]+$/i.test(path.join('/')) ||
+      /^workflows\/(save|access|run|manage)$/i.test(path.join('/')))
+  ) {
+    const body = await r.text();
+    if (new TextEncoder().encode(body).byteLength > 16384)
+      return NextResponse.json({ error: 'REQUEST_TOO_LARGE' }, { status: 413 });
+    init.body = body;
+  } else if (method === 'POST' && path.join('/') === 'mcp/revoke') {
     const body = await r.text();
     if (new TextEncoder().encode(body).byteLength > 8192)
       return NextResponse.json({ error: 'REQUEST_TOO_LARGE' }, { status: 413 });

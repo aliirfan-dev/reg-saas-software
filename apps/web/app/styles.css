@@ -536,6 +536,23 @@ h3 {
   min-width: 1.1rem;
   margin-top: 0.2rem;
 }
+.memory-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+}
+.memory-form .memory-content,
+.memory-form .memory-consent {
+  grid-column: 1 / -1;
+}
+.memory-form > label {
+  min-width: 0;
+}
+.memory-form select,
+.memory-form input,
+.memory-form textarea {
+  min-width: 0;
+}
 .memory-row {
   display: flex;
   align-items: flex-start;
@@ -553,6 +570,103 @@ h3 {
 }
 .memory-row h3 {
   margin: 0;
+}
+.workflow-permission {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-block: 0.7rem;
+}
+.workflow-permission input {
+  width: 1.1rem;
+}
+.workflow-permission code {
+  overflow-wrap: anywhere;
+}
+.workflow-builder {
+  min-width: 0;
+  margin: 0;
+  padding: clamp(0.75rem, 2vw, 1.25rem);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.workflow-builder legend {
+  padding-inline: 0.45rem;
+  font-weight: 700;
+}
+.workflow-graph {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: workflow-step;
+}
+.workflow-node {
+  position: relative;
+  min-width: 0;
+  counter-increment: workflow-step;
+}
+.workflow-node:not(:last-child)::after {
+  position: absolute;
+  top: 100%;
+  left: 1rem;
+  height: 1rem;
+  border-left: 2px solid var(--accent);
+  content: '';
+}
+.workflow-node article,
+.workflow-summary {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+.workflow-node-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.workflow-node-heading > span::before {
+  content: counter(workflow-step) '. ';
+  color: var(--accent);
+  font-weight: 700;
+}
+.workflow-node-actions,
+.workflow-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.workflow-node-actions button {
+  min-height: 2.5rem;
+}
+.workflow-node-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.8rem;
+  margin-top: 0.8rem;
+}
+.workflow-node-fields label {
+  min-width: 0;
+}
+.workflow-add {
+  margin-top: 1rem;
+}
+.workflow-hint {
+  color: var(--muted);
+}
+.workflow-summary {
+  margin-block: 0.8rem;
+}
+.workflow-summary h3,
+.workflow-summary p {
+  overflow-wrap: anywhere;
 }
 .grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
@@ -683,6 +797,13 @@ progress {
   }
 }
 @media (max-width: 580px) {
+  .memory-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .memory-form .memory-content,
+  .memory-form .memory-consent {
+    grid-column: auto;
+  }
   .split {
     grid-template-columns: minmax(0, 1fr);
   }
