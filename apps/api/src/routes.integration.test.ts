@@ -979,7 +979,15 @@ live('HTTP security integration', () => {
               [bot]
             )
           ).rows
-        ).toHaveLength(2);
+        ).toHaveLength(1);
+        expect(
+          (
+            await c.query(
+              "SELECT id FROM audit_logs WHERE target_id=$1 AND action='agent.configuration_restored'",
+              [bot]
+            )
+          ).rows
+        ).toHaveLength(1);
       });
       expect(
         await db.withTenantScope(
@@ -988,6 +996,110 @@ live('HTTP security integration', () => {
             (await c.query('SELECT revision FROM agent_revisions WHERE chatbot_id=$1', [bot])).rows
         )
       ).toEqual([]);
+    } finally {
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+        c.query('DELETE FROM chatbots WHERE id=$1', [bot])
+      );
+    }
+  });
+  it('snapshots full assistant settings and restores earlier full versions', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const headers = {
+      cookie: 'session=' + session!.token + '; csrf=snapshot',
+      'x-csrf-token': 'snapshot'
+    };
+    const bot = crypto.randomUUID();
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query(
+        "INSERT INTO chatbots(id,tenant_id,name,instructions,welcome_message,language,response_style) VALUES($1,app_tenant_id(),'Snapshot fixture','Original instructions','Welcome A','en','professional')",
+        [bot]
+      )
+    );
+    const revisionsPath = `/v1/tenants/${tenant}/chatbots/${bot}/revisions`;
+    const publish = (data: unknown) =>
+      handler(request(revisionsPath, { method: 'POST', headers, body: JSON.stringify(data) }));
+    const update = (data: unknown) =>
+      handler(
+        request(`/v1/tenants/${tenant}/chatbots/${bot}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify(data)
+        })
+      );
+    try {
+      const settings = await update({
+        welcomeMessage: 'Welcome B',
+        language: 'fr',
+        responseStyle: 'technical',
+        workspaceMemoryEnabled: true,
+        allowedDomains: ['https://assistant.example']
+      });
+      expect(settings.status).toBe(200);
+      const firstChange = await (await handler(request(revisionsPath, { headers }))).json();
+      expect(firstChange.versions[0]).toMatchObject({
+        revision: 2,
+        configuration: {
+          instructions: 'Original instructions',
+          welcomeMessage: 'Welcome B',
+          language: 'fr',
+          responseStyle: 'technical',
+          workspaceMemoryEnabled: true
+        },
+        chat_provider: 'Workspace default'
+      });
+      expect(firstChange.versions[0].configuration).not.toHaveProperty('secret');
+
+      expect((await publish({ expectedRevision: 2, instructions: 'Instructions C' })).status).toBe(
+        201
+      );
+      expect((await publish({ expectedRevision: 3, restoreRevision: 2 })).status).toBe(201);
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
+        expect(
+          (
+            await c.query(
+              'SELECT instructions,welcome_message,language,response_style,workspace_memory_enabled FROM chatbots WHERE id=$1',
+              [bot]
+            )
+          ).rows[0]
+        ).toMatchObject({
+          instructions: 'Original instructions',
+          welcome_message: 'Welcome B',
+          language: 'fr',
+          response_style: 'technical',
+          workspace_memory_enabled: true
+        });
+      });
+      expect((await publish({ expectedRevision: 4, instructions: 'Instructions C' })).status).toBe(
+        201
+      );
+      expect((await publish({ expectedRevision: 5, restoreRevision: 1 })).status).toBe(201);
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
+        expect(
+          (
+            await c.query(
+              'SELECT instructions,welcome_message,language,response_style,workspace_memory_enabled FROM chatbots WHERE id=$1',
+              [bot]
+            )
+          ).rows[0]
+        ).toMatchObject({
+          instructions: 'Original instructions',
+          welcome_message: 'Welcome A',
+          language: 'en',
+          response_style: 'professional',
+          workspace_memory_enabled: false
+        });
+        expect(
+          (
+            await c.query(
+              "SELECT id FROM audit_logs WHERE target_id=$1 AND action='agent.configuration_restored'",
+              [bot]
+            )
+          ).rows
+        ).toHaveLength(2);
+      });
     } finally {
       await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
         c.query('DELETE FROM chatbots WHERE id=$1', [bot])

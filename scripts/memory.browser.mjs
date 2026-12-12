@@ -607,6 +607,26 @@ try {
       false,
       'Publishing removes the owner draft'
     );
+    const historyPath = `/api/tenants/${tenantId}/chatbots/${bots[0].id}/revisions`;
+    const beforeRollback = await evaluate(
+      `fetch(${JSON.stringify(historyPath)}).then(r=>r.json())`
+    );
+    const rollbackTarget = beforeRollback.versions.find(
+      (version) => version.configuration && version.revision < beforeRollback.versions[0].revision
+    );
+    assert.ok(rollbackTarget, 'a previous full configuration revision is available');
+    await evaluate(
+      `(()=>{window.confirm=()=>true;const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(`Restore version ${rollbackTarget.revision}`)});if(!b)throw Error('configuration restore control missing');b.closest('details').open=true;b.click();return true})()`
+    );
+    await until(() =>
+      evaluate('document.body.innerText.includes("Previous assistant version restored.")')
+    );
+    const afterRollback = await evaluate(`fetch(${JSON.stringify(historyPath)}).then(r=>r.json())`);
+    assert.deepEqual(
+      afterRollback.versions[0].configuration,
+      rollbackTarget.configuration,
+      'Chrome restored the saved configuration and recorded a new revision'
+    );
   }
 
   await navigate(new URL('/dashboard/workflows', app).href);

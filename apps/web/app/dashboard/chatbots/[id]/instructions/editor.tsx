@@ -1,7 +1,20 @@
 'use client';
 import { useState } from 'react';
 import { tenantFetch } from '../../../../../lib/tenant-fetch';
-type Version = { revision: number; instructions: string; recorded_at: string };
+type Version = {
+  revision: number;
+  instructions: string;
+  recorded_at: string;
+  configuration: {
+    welcomeMessage: string;
+    language: string;
+    responseStyle: string;
+    workspaceMemoryEnabled: boolean;
+    personalMemoryEnabled: boolean;
+    autoMemoryCaptureEnabled: boolean;
+  } | null;
+  chat_provider: string | null;
+};
 type Draft = { revision: number; instructions: string; updated_at: string };
 type History = { versions: Version[]; next: number | null; draft: Draft | null };
 export default function Editor({ path, initial }: { path: string; initial: History }) {
@@ -56,7 +69,7 @@ export default function Editor({ path, initial }: { path: string; initial: Histo
       );
     if (!response.ok) throw new Error('Unable to publish these instructions.');
     await load();
-    setNotice(restoreRevision ? 'Previous instructions restored.' : 'Instructions published.');
+    setNotice(restoreRevision ? 'Previous assistant version restored.' : 'Instructions published.');
   }
   async function saveDraft() {
     const response = await tenantFetch(path + '/draft', {
@@ -137,11 +150,34 @@ export default function Editor({ path, initial }: { path: string; initial: Histo
             <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
               {v.instructions || 'No custom instructions.'}
             </p>
+            {v.configuration ? (
+              <dl>
+                <dt>Chat model</dt>
+                <dd>{v.chat_provider ?? 'Provider unavailable'}</dd>
+                <dt>Language and response style</dt>
+                <dd>
+                  {v.configuration.language} · {v.configuration.responseStyle}
+                </dd>
+                <dt>Welcome message</dt>
+                <dd>{v.configuration.welcomeMessage}</dd>
+                <dt>Memory</dt>
+                <dd>
+                  Workspace {v.configuration.workspaceMemoryEnabled ? 'on' : 'off'} · Personal{' '}
+                  {v.configuration.personalMemoryEnabled ? 'on' : 'off'} · Automatic capture{' '}
+                  {v.configuration.autoMemoryCaptureEnabled ? 'on' : 'off'}
+                </dd>
+              </dl>
+            ) : (
+              <p>This legacy revision contains instructions only; other settings are preserved.</p>
+            )}
             {v.revision !== current?.revision && (
               <button
                 disabled={busy}
                 onClick={() => {
-                  if (confirm('Publish the instructions from version ' + v.revision + '?'))
+                  const detail = v.configuration
+                    ? 'the full assistant configuration'
+                    : 'the instructions only';
+                  if (confirm('Restore ' + detail + ' from version ' + v.revision + '?'))
                     void action(() => publish(v.revision));
                 }}
               >
