@@ -2135,6 +2135,19 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           autoMemoryCaptureEnabled?: boolean;
         };
         if (
+          (v.name !== undefined &&
+            (typeof v.name !== 'string' || !v.name.trim() || v.name.trim().length > 120)) ||
+          (v.welcomeMessage !== undefined &&
+            (typeof v.welcomeMessage !== 'string' ||
+              !v.welcomeMessage.trim() ||
+              v.welcomeMessage.trim().length > 500)) ||
+          (v.language !== undefined &&
+            (typeof v.language !== 'string' ||
+              v.language.length > 32 ||
+              !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(v.language)))
+        )
+          return json({ error: 'INVALID_CHATBOT_SETTINGS' }, 400);
+        if (
           (v.workspaceMemoryEnabled !== undefined || v.personalMemoryEnabled !== undefined) &&
           !principal.isSuperAdmin &&
           principal.memberships.get(tenantId) !== 'client_owner'
@@ -2154,6 +2167,11 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
             typeof v.autoMemoryCaptureEnabled !== 'boolean')
         )
           return json({ error: 'INVALID_INPUT' }, 400);
+        if (
+          v.responseStyle !== undefined &&
+          !['professional', 'concise', 'friendly', 'technical'].includes(v.responseStyle)
+        )
+          return json({ error: 'INVALID_RESPONSE_STYLE' }, 400);
         if (
           v.instructions !== undefined &&
           !principal.isSuperAdmin &&
@@ -2179,7 +2197,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           return json({ error: 'INVALID_ALLOWED_DOMAINS' }, 400);
         const updated = await s.database.withTenantScope(access, (c) =>
           c.query(
-            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),allowed_domains=COALESCE($8::jsonb,allowed_domains),workspace_memory_enabled=COALESCE($9,workspace_memory_enabled),personal_memory_enabled=COALESCE($10,personal_memory_enabled),auto_memory_capture_enabled=COALESCE($11,auto_memory_capture_enabled),updated_at=now() WHERE id=$12 AND tenant_id=app_tenant_id() RETURNING id,public_id,name,is_active,allowed_domains,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled',
+            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),allowed_domains=COALESCE($8::jsonb,allowed_domains),workspace_memory_enabled=COALESCE($9,workspace_memory_enabled),personal_memory_enabled=COALESCE($10,personal_memory_enabled),auto_memory_capture_enabled=COALESCE($11,auto_memory_capture_enabled),updated_at=now() WHERE id=$12 AND tenant_id=app_tenant_id() RETURNING id,public_id,name,response_style,is_active,allowed_domains,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled',
             [
               v.name?.trim() || null,
               v.welcomeMessage?.trim() || null,

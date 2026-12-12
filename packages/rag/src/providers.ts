@@ -175,6 +175,20 @@ export function groundedMessages(input: {
   ];
 }
 
+const responseStyleInstructions: Record<string, string> = {
+  professional: 'Use a clear, professional tone.',
+  concise: 'Keep the answer concise and focused on the question.',
+  friendly: 'Use a warm, approachable tone while staying accurate.',
+  technical: 'Use precise technical language and explain necessary details.'
+};
+
+export function withResponseStyle(instructions: string, style: string) {
+  const guidance = Object.hasOwn(responseStyleInstructions, style)
+    ? responseStyleInstructions[style]!
+    : responseStyleInstructions.professional!;
+  return `${instructions.trim()}\n${guidance}`.trim();
+}
+
 export class CompatibleProvider implements ProviderRuntime {
   constructor(
     private readonly baseUrl = 'https://api.openai.com/v1',

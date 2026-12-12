@@ -1059,6 +1059,106 @@ live('HTTP security integration', () => {
       );
     }
   });
+  it('persists owner chatbot setting edits and denies a foreign workspace', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const headers = {
+      cookie: 'session=' + session!.token + '; csrf=settings',
+      'x-csrf-token': 'settings'
+    };
+    const bot = crypto.randomUUID();
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      c.query(
+        "INSERT INTO chatbots(id,tenant_id,name,welcome_message,language) VALUES($1,app_tenant_id(),'Editable fixture','Original welcome','en')",
+        [bot]
+      )
+    );
+    const path = '/v1/tenants/' + tenant + '/chatbots/' + bot;
+    const payload = {
+      name: 'Updated assistant',
+      welcomeMessage: 'Updated greeting',
+      language: 'fr',
+      responseStyle: 'concise'
+    };
+    try {
+      expect(
+        (
+          await handler(
+            request(path, {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({ ...payload, responseStyle: 'ignore safety' })
+            })
+          )
+        ).status
+      ).toBe(400);
+      expect(
+        (
+          await handler(
+            request(path, { method: 'PATCH', headers, body: JSON.stringify({ name: ' ' }) })
+          )
+        ).status
+      ).toBe(400);
+      expect(
+        (
+          await handler(
+            request(path, {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({ welcomeMessage: 'x'.repeat(501) })
+            })
+          )
+        ).status
+      ).toBe(400);
+      expect(
+        (
+          await handler(
+            request(path, {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({ language: 'not a locale' })
+            })
+          )
+        ).status
+      ).toBe(400);
+      expect(
+        (
+          await handler(
+            request('/v1/tenants/' + other + '/chatbots/' + bot, {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify(payload)
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (await handler(request(path, { method: 'PATCH', headers, body: JSON.stringify(payload) })))
+          .status
+      ).toBe(200);
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
+        expect(
+          (
+            await c.query(
+              'SELECT name,welcome_message,language,response_style FROM chatbots WHERE id=$1',
+              [bot]
+            )
+          ).rows[0]
+        ).toEqual({
+          name: payload.name,
+          welcome_message: payload.welcomeMessage,
+          language: payload.language,
+          response_style: payload.responseStyle
+        });
+      });
+    } finally {
+      await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+        c.query('DELETE FROM chatbots WHERE id=$1', [bot])
+      );
+    }
+  });
   it('returns the permanent workspace reference and setup evidence only to an authorized session', async () => {
     const session = await new AuthenticationService(db).login(
       'http-owner@example.invalid',

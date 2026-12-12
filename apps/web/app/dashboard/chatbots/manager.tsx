@@ -36,6 +36,12 @@ export default function BotManager({
   const [notice, setNotice] = useState('');
   const [selectedWidget, setSelectedWidget] = useState<Bot | null>(null);
   const [domains, setDomains] = useState('');
+  const [editingBot, setEditingBot] = useState<Bot | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editWelcome, setEditWelcome] = useState('');
+  const [editLanguage, setEditLanguage] = useState('');
+  const [editResponseStyle, setEditResponseStyle] = useState('professional');
+  const [savingSettings, setSavingSettings] = useState(false);
   const router = useRouter();
   async function call(path: string, method: string, body?: unknown) {
     const init: RequestInit = {
@@ -79,6 +85,39 @@ export default function BotManager({
       setError('Unable to duplicate this assistant. Check your chatbot allowance.');
     } finally {
       setCopying(false);
+    }
+  }
+  function openSettingsEditor(bot: Bot) {
+    setError('');
+    setNotice('');
+    setEditingBot(bot);
+    setEditName(bot.name);
+    setEditWelcome(bot.welcome_message);
+    setEditLanguage(bot.language);
+    setEditResponseStyle(bot.response_style);
+  }
+  async function saveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingBot || savingSettings) return;
+    setSavingSettings(true);
+    setError('');
+    setNotice('');
+    try {
+      const updated = (await call('/' + editingBot.id, 'PATCH', {
+        name: editName.trim(),
+        welcomeMessage: editWelcome.trim(),
+        language: editLanguage.trim(),
+        responseStyle: editResponseStyle
+      })) as Partial<Bot>;
+      setBots((rows) =>
+        rows.map((bot) => (bot.id === editingBot.id ? { ...bot, ...updated } : bot))
+      );
+      setEditingBot(null);
+      setNotice('Assistant settings saved.');
+    } catch {
+      setError('Unable to save assistant settings. Review the values and try again.');
+    } finally {
+      setSavingSettings(false);
     }
   }
   async function toggle(b: Bot) {
@@ -215,6 +254,11 @@ export default function BotManager({
               <section className="actions">
                 <button onClick={() => toggle(b)}>{b.is_active ? 'Disable' : 'Enable'}</button>
                 {canPublish && (
+                  <button type="button" onClick={() => openSettingsEditor(b)}>
+                    Edit settings
+                  </button>
+                )}
+                {canPublish && (
                   <button disabled={copying} onClick={() => void duplicate(b)}>
                     Duplicate settings
                   </button>
@@ -246,6 +290,69 @@ export default function BotManager({
             </div>
           ))}
         </div>
+      )}
+      {editingBot && (
+        <section className="panel" aria-labelledby="assistant-settings-title">
+          <h2 id="assistant-settings-title">Edit assistant - {editingBot.name}</h2>
+          <p>
+            These changes save to this workspace assistant. Instructions have their own versioned
+            editor.
+          </p>
+          <form className="botform" onSubmit={saveSettings}>
+            <label>
+              Assistant name
+              <input
+                required
+                maxLength={120}
+                value={editName}
+                onChange={(event) => setEditName(event.target.value)}
+              />
+            </label>
+            <label>
+              Welcome message
+              <input
+                required
+                maxLength={500}
+                value={editWelcome}
+                onChange={(event) => setEditWelcome(event.target.value)}
+              />
+            </label>
+            <label>
+              Language identifier
+              <input
+                required
+                maxLength={32}
+                value={editLanguage}
+                onChange={(event) => setEditLanguage(event.target.value)}
+              />
+            </label>
+            <label>
+              Response style
+              <select
+                value={editResponseStyle}
+                onChange={(event) => setEditResponseStyle(event.target.value)}
+              >
+                <option value="professional">Professional</option>
+                <option value="concise">Concise</option>
+                <option value="friendly">Friendly</option>
+                <option value="technical">Technical</option>
+              </select>
+            </label>
+            <div className="inline-actions">
+              <button
+                type="submit"
+                disabled={
+                  savingSettings || !editName.trim() || !editWelcome.trim() || !editLanguage.trim()
+                }
+              >
+                {savingSettings ? 'Saving...' : 'Save assistant settings'}
+              </button>
+              <button type="button" disabled={savingSettings} onClick={() => setEditingBot(null)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </section>
       )}
       {selectedWidget && (
         <section className="panel widget-settings">

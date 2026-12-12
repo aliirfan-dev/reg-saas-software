@@ -6,7 +6,13 @@ import {
 } from './persistent-memory.js';
 import { logEvent } from './operations.js';
 import type { Database, ScopedClient } from '@rag/database';
-import { groundedMessages, ProviderError, ProviderRegistry, type ProviderResolver } from '@rag/rag';
+import {
+  groundedMessages,
+  ProviderError,
+  ProviderRegistry,
+  withResponseStyle,
+  type ProviderResolver
+} from '@rag/rag';
 import { decryptCredential } from '@rag/security';
 
 type Credential = {
@@ -63,11 +69,12 @@ export class RagService {
     } = await this.db.withTenantScope(input, async (client) => {
       const bot = await client.query<{
         instructions: string;
+        response_style: string;
         workspace_memory_enabled: boolean;
         personal_memory_enabled: boolean;
         auto_memory_capture_enabled: boolean;
       }>(
-        'SELECT instructions,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active=true',
+        'SELECT instructions,response_style,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active=true',
         [input.chatbotId]
       );
       if (!bot.rows[0]) throw new RagServiceError('CHATBOT_UNAVAILABLE');
@@ -78,7 +85,7 @@ export class RagService {
       if (!embedding) throw new RagServiceError('EMBEDDING_PROVIDER_UNCONFIGURED');
 
       return {
-        instructions: bot.rows[0].instructions,
+        instructions: withResponseStyle(bot.rows[0].instructions, bot.rows[0].response_style),
         chat,
         embedding,
         workspaceMemoryEnabled: bot.rows[0].workspace_memory_enabled,

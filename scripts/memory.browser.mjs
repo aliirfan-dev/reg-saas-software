@@ -152,8 +152,19 @@ try {
       })
     ).result.value;
   const navigate = async (url) => {
-    await send('Page.navigate', { url });
-    await until(() => evaluate('document.readyState === "complete"'));
+    const navigation = await send('Page.navigate', { url });
+    if (navigation.errorText) throw new Error('Chrome navigation failed: ' + navigation.errorText);
+    if (navigation.loaderId) {
+      await until(async () => {
+        const frame = (await send('Page.getFrameTree')).frameTree.frame;
+        return (
+          frame.loaderId === navigation.loaderId &&
+          (await evaluate('document.readyState === "complete"'))
+        );
+      });
+    } else {
+      await until(() => evaluate('document.readyState === "complete"'));
+    }
   };
   const id = randomUUID();
   const email = 'memory-browser-' + id + '@example.invalid';
@@ -227,7 +238,7 @@ try {
   await until(() => evaluate('document.querySelectorAll(".memory-row").length === 100'));
   assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
 
-  const screenshot = async (width, height, name, mobile = false) => {
+  const screenshot = async (width, height, name, mobile = false, scrollTarget) => {
     await send('Emulation.setDeviceMetricsOverride', {
       width,
       height,
@@ -236,6 +247,10 @@ try {
       screenWidth: width,
       screenHeight: height
     });
+    if (scrollTarget)
+      await evaluate(
+        `document.querySelector(${JSON.stringify(scrollTarget)})?.scrollIntoView({block:"start"})`
+      );
     await until(() => evaluate('document.documentElement.scrollWidth <= innerWidth'));
     const { data } = await send('Page.captureScreenshot', {
       format: 'png',
@@ -259,10 +274,22 @@ try {
     `(()=>{const original=window.fetch.bind(window);window.__memoryPageResult=null;window.fetch=async(...args)=>{const response=await original(...args);if(String(args[0]).includes('/memories?'))window.__memoryPageResult={status:response.status,url:String(args[0]),body:await response.clone().text()};return response}})()`
   );
 
+  await send('Page.bringToFront');
+  await sleep(300);
+  await evaluate(
+    'new Promise((resolve)=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'
+  );
   const moreButton = await evaluate(
-    `(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.includes('Load more memories'));if(!b)throw Error('pagination control missing');b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:b.disabled}})()`
+    `(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.includes('Load more memories'));if(!b)throw Error('pagination control missing');b.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});const r=b.getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:b.disabled,hit:hit?.closest('button')===b,rect:{x:r.x,y:r.y,width:r.width,height:r.height},viewport:{width:innerWidth,height:innerHeight}}})()`
   );
   assert.equal(moreButton.disabled, false, 'Pagination control is enabled');
+  assert.equal(moreButton.hit, true, 'Chrome pointer location resolves to the pagination button');
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: moreButton.x,
+    y: moreButton.y,
+    button: 'left'
+  });
   await send('Input.dispatchMouseEvent', {
     type: 'mousePressed',
     x: moreButton.x,
@@ -412,6 +439,111 @@ try {
   }
   if (bots.length) {
     const settingsPath = new URL('/dashboard/chatbots', app).href;
+    await navigate(settingsPath);
+    await until(() => evaluate('document.body.innerText.includes("Chatbots")'));
+    await evaluate(
+      "(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Edit settings').click())()"
+    );
+    await until(() => evaluate('document.body.innerText.includes("Edit assistant")'));
+    await evaluate(
+      'document.querySelector("#assistant-settings-title")?.scrollIntoView({block:"start"})'
+    );
+    await screenshot(1440, 1000, 'chatbot-settings-1440.png', false, '#assistant-settings-title');
+    await screenshot(768, 1024, 'chatbot-settings-768.png', false, '#assistant-settings-title');
+    await screenshot(390, 844, 'chatbot-settings-390.png', true, '#assistant-settings-title');
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 1000,
+      deviceScaleFactor: 1,
+      mobile: false,
+      screenWidth: 1440,
+      screenHeight: 1000
+    });
+    const editedName = bots[0].name + ' browser edit';
+    const editedWelcome = 'Browser-persisted welcome message';
+    const editedLanguage = 'fr-CA';
+    await fill(
+      'section[aria-labelledby="assistant-settings-title"] input[maxlength="120"]',
+      editedName
+    );
+    await fill(
+      'section[aria-labelledby="assistant-settings-title"] input[maxlength="500"]',
+      editedWelcome
+    );
+    await fill(
+      'section[aria-labelledby="assistant-settings-title"] input[maxlength="32"]',
+      editedLanguage
+    );
+    await evaluate(
+      "(()=>{const e=document.querySelector('select');if(!e)throw Error('response style field missing');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,'concise');e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true})()"
+    );
+    await evaluate(
+      "(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Save assistant settings').click())()"
+    );
+    await until(() => evaluate('document.body.innerText.includes("Assistant settings saved.")'));
+    const verificationPool = new Pool({ connectionString: databaseUrl.href, max: 1 });
+    const verificationClient = await verificationPool.connect();
+    try {
+      await verificationClient.query('BEGIN');
+      await verificationClient.query(
+        "SELECT set_config('app.tenant_id',$1,true),set_config('app.user_id',$2,true)",
+        [tenantId, identity.userId]
+      );
+      const saved = await verificationClient.query(
+        'SELECT name,welcome_message,language,response_style FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id()',
+        [bots[0].id]
+      );
+      assert.deepEqual(
+        saved.rows[0],
+        {
+          name: editedName,
+          welcome_message: editedWelcome,
+          language: editedLanguage,
+          response_style: 'concise'
+        },
+        'The browser save persisted every chatbot setting in the isolated PostgreSQL database'
+      );
+      await verificationClient.query('COMMIT');
+    } catch (error) {
+      await verificationClient.query('ROLLBACK');
+      throw error;
+    } finally {
+      verificationClient.release();
+      await verificationPool.end();
+    }
+    await navigate(settingsPath);
+    await until(
+      () => evaluate('document.body.innerText.includes(' + JSON.stringify(editedName) + ')'),
+      'Reloaded chatbot list did not show the saved name',
+      async () => ({
+        url: await evaluate('location.href'),
+        body: (await evaluate('document.body.innerText')).slice(0, 1600),
+        chatbotNames: await evaluate(
+          '[...document.querySelectorAll(".table b")].map(x=>x.innerText)'
+        ),
+        editor: await evaluate('document.querySelector("#assistant-settings-title")?.innerText'),
+        browserErrors
+      })
+    );
+    await evaluate(
+      "(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Edit settings').click())()"
+    );
+    await until(() => evaluate('document.body.innerText.includes("Edit assistant")'));
+    const persistedSettings = await evaluate(
+      '(()=>({name:document.querySelector(\'section[aria-labelledby="assistant-settings-title"] input[maxlength="120"]\')?.value,welcome:document.querySelector(\'section[aria-labelledby="assistant-settings-title"] input[maxlength="500"]\')?.value,language:document.querySelector(\'section[aria-labelledby="assistant-settings-title"] input[maxlength="32"]\')?.value,responseStyle:document.querySelector("section[aria-labelledby=assistant-settings-title] select")?.value,overflow:document.documentElement.scrollWidth>innerWidth}))()'
+    );
+    assert.deepEqual(
+      persistedSettings,
+      {
+        name: editedName,
+        welcome: editedWelcome,
+        language: editedLanguage,
+        responseStyle: 'concise',
+        overflow: false
+      },
+      'All assistant settings persist after a browser reload without horizontal overflow'
+    );
+    bots[0].name = editedName;
     const controls = [
       { label: 'Workspace memory', key: 'workspace_memory_enabled' },
       { label: 'Personal memory', key: 'personal_memory_enabled' },
@@ -540,6 +672,9 @@ try {
         'workflow-1440.png',
         'workflow-768.png',
         'workflow-390.png',
+        'chatbot-settings-1440.png',
+        'chatbot-settings-768.png',
+        'chatbot-settings-390.png',
         'agent-builder-1440.png',
         'agent-builder-768.png',
         'agent-builder-390.png'
