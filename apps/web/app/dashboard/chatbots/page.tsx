@@ -10,6 +10,7 @@ type Bot = {
   language: string;
   instructions: string;
   response_style: string;
+  chat_provider_credential_id: string | null;
   public_id: string;
   allowed_domains: string[];
   workspace_memory_enabled: boolean;
@@ -17,6 +18,7 @@ type Bot = {
   auto_memory_capture_enabled: boolean;
   is_active: boolean;
 };
+type ChatProviderOption = { id: string; kind: string; provider: string; model: string };
 export default async function Chatbots() {
   const cookie = (await cookies()).toString(),
     api = process.env.API_BASE_URL;
@@ -30,6 +32,18 @@ export default async function Chatbots() {
     cache: 'no-store'
   });
   if (!r.ok) return <main className="state">Unable to load chatbots.</main>;
+  const canPublish = user.memberships[0]?.role === 'client_owner';
+  const configuredProviders = canPublish
+    ? await fetch(`${api}/v1/tenants/${tenantId}/providers`, {
+        headers: { cookie },
+        cache: 'no-store'
+      })
+    : null;
+  const chatProviders = configuredProviders?.ok
+    ? ((await configuredProviders.json()) as ChatProviderOption[]).filter(
+        (provider) => provider.kind === 'chat'
+      )
+    : [];
   return (
     <main className="page">
       <PageIntro
@@ -43,8 +57,9 @@ export default async function Chatbots() {
       )}
       <BotManager
         tenantId={tenantId}
-        canPublish={user.memberships[0]?.role === 'client_owner'}
+        canPublish={canPublish}
         initialBots={(await r.json()) as Bot[]}
+        chatProviders={chatProviders}
         publicRuntimeApi={api}
       />
     </main>

@@ -593,12 +593,21 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     if (r.method === 'DELETE') {
       const removed = await s.database.withTenantScope(
         { tenantId, userId: principal.userId },
-        (c) =>
-          c.query('DELETE FROM provider_credentials WHERE id=$1 AND tenant_id=app_tenant_id()', [
-            providerItem[2]
-          ])
+        async (c) => {
+          const used = await c.query(
+            'SELECT 1 FROM chatbots WHERE tenant_id=app_tenant_id() AND chat_provider_credential_id=$1 LIMIT 1',
+            [providerItem[2]]
+          );
+          if (used.rows.length) return 'in_use' as const;
+          const result = await c.query(
+            'DELETE FROM provider_credentials WHERE id=$1 AND tenant_id=app_tenant_id() RETURNING id',
+            [providerItem[2]]
+          );
+          return result.rows.length ? ('deleted' as const) : ('missing' as const);
+        }
       );
-      return removed.rows.length ? json({ ok: true }, 204) : json({ error: 'NOT_FOUND' }, 404);
+      if (removed === 'in_use') return json({ error: 'PROVIDER_CONFIGURATION_IN_USE' }, 409);
+      return removed === 'deleted' ? json({ ok: true }, 204) : json({ error: 'NOT_FOUND' }, 404);
     }
     const value = body as { model?: string; secret?: string; baseUrl?: string; timeoutMs?: number };
     if (!value.model?.trim()) return json({ error: 'INVALID_INPUT' }, 400);
@@ -2080,7 +2089,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           await s.database.withTenantScope(access, (c) =>
             c
               .query(
-                'SELECT id, public_id, name, welcome_message, language, instructions, response_style, branding, allowed_domains, workspace_memory_enabled, personal_memory_enabled, auto_memory_capture_enabled, is_active, created_at FROM chatbots ORDER BY created_at DESC'
+                'SELECT id, public_id, name, welcome_message, language, instructions, response_style, chat_provider_credential_id, branding, allowed_domains, workspace_memory_enabled, personal_memory_enabled, auto_memory_capture_enabled, is_active, created_at FROM chatbots ORDER BY created_at DESC'
               )
               .then((x) => x.rows)
           )
@@ -2133,6 +2142,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           workspaceMemoryEnabled?: boolean;
           personalMemoryEnabled?: boolean;
           autoMemoryCaptureEnabled?: boolean;
+          chatProviderCredentialId?: string | null;
         };
         if (
           (v.name !== undefined &&
@@ -2179,6 +2189,21 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
         )
           return json({ error: 'FORBIDDEN' }, 403);
         if (
+          v.chatProviderCredentialId !== undefined &&
+          !principal.isSuperAdmin &&
+          principal.memberships.get(tenantId) !== 'client_owner'
+        )
+          return json({ error: 'FORBIDDEN' }, 403);
+        if (
+          v.chatProviderCredentialId !== undefined &&
+          v.chatProviderCredentialId !== null &&
+          (typeof v.chatProviderCredentialId !== 'string' ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+              v.chatProviderCredentialId
+            ))
+        )
+          return json({ error: 'INVALID_CHAT_PROVIDER_CONFIGURATION' }, 400);
+        if (
           v.allowedDomains !== undefined &&
           (!Array.isArray(v.allowedDomains) ||
             v.allowedDomains.some((domain) => {
@@ -2195,9 +2220,19 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
             }))
         )
           return json({ error: 'INVALID_ALLOWED_DOMAINS' }, 400);
-        const updated = await s.database.withTenantScope(access, (c) =>
-          c.query(
-            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),allowed_domains=COALESCE($8::jsonb,allowed_domains),workspace_memory_enabled=COALESCE($9,workspace_memory_enabled),personal_memory_enabled=COALESCE($10,personal_memory_enabled),auto_memory_capture_enabled=COALESCE($11,auto_memory_capture_enabled),updated_at=now() WHERE id=$12 AND tenant_id=app_tenant_id() RETURNING id,public_id,name,response_style,is_active,allowed_domains,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled',
+        const updated = await s.database.withTenantScope(access, async (c) => {
+          if (
+            typeof v.chatProviderCredentialId === 'string' &&
+            !(
+              await c.query(
+                "SELECT id FROM provider_credentials WHERE id=$1 AND tenant_id=app_tenant_id() AND kind='chat' AND replaced_at IS NULL FOR KEY SHARE",
+                [v.chatProviderCredentialId]
+              )
+            ).rows.length
+          )
+            return null;
+          return c.query(
+            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),allowed_domains=COALESCE($8::jsonb,allowed_domains),workspace_memory_enabled=COALESCE($9,workspace_memory_enabled),personal_memory_enabled=COALESCE($10,personal_memory_enabled),auto_memory_capture_enabled=COALESCE($11,auto_memory_capture_enabled),chat_provider_credential_id=CASE WHEN $13::boolean THEN $14::uuid ELSE chat_provider_credential_id END,updated_at=now() WHERE id=$12 AND tenant_id=app_tenant_id() RETURNING id,public_id,name,welcome_message,language,response_style,chat_provider_credential_id,is_active,allowed_domains,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled',
             [
               v.name?.trim() || null,
               v.welcomeMessage?.trim() || null,
@@ -2210,10 +2245,14 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
               v.workspaceMemoryEnabled ?? null,
               v.personalMemoryEnabled ?? null,
               v.autoMemoryCaptureEnabled ?? null,
-              bot[2]
+              bot[2],
+              v.chatProviderCredentialId !== undefined,
+              v.chatProviderCredentialId ?? null
             ]
-          )
-        );
+          );
+        });
+        if (updated === null)
+          return json({ error: 'CHAT_PROVIDER_CONFIGURATION_UNAVAILABLE' }, 422);
         return updated.rows[0] ? json(updated.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
       }
       if (r.method === 'DELETE' && bot) {

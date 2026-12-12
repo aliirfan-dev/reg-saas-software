@@ -11,6 +11,7 @@ type Bot = {
   language: string;
   instructions: string;
   response_style: string;
+  chat_provider_credential_id: string | null;
   public_id: string;
   allowed_domains: string[];
   is_active: boolean;
@@ -18,14 +19,17 @@ type Bot = {
   personal_memory_enabled: boolean;
   auto_memory_capture_enabled: boolean;
 };
+type ChatProviderOption = { id: string; provider: string; model: string };
 export default function BotManager({
   tenantId,
   initialBots,
+  chatProviders,
   canPublish,
   publicRuntimeApi
 }: {
   tenantId: string;
   initialBots: Bot[];
+  chatProviders: ChatProviderOption[];
   canPublish: boolean;
   publicRuntimeApi: string | undefined;
 }) {
@@ -41,6 +45,7 @@ export default function BotManager({
   const [editWelcome, setEditWelcome] = useState('');
   const [editLanguage, setEditLanguage] = useState('');
   const [editResponseStyle, setEditResponseStyle] = useState('professional');
+  const [editChatProviderCredentialId, setEditChatProviderCredentialId] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const router = useRouter();
   async function call(path: string, method: string, body?: unknown) {
@@ -95,6 +100,7 @@ export default function BotManager({
     setEditWelcome(bot.welcome_message);
     setEditLanguage(bot.language);
     setEditResponseStyle(bot.response_style);
+    setEditChatProviderCredentialId(bot.chat_provider_credential_id ?? '');
   }
   async function saveSettings(e: React.FormEvent) {
     e.preventDefault();
@@ -107,7 +113,8 @@ export default function BotManager({
         name: editName.trim(),
         welcomeMessage: editWelcome.trim(),
         language: editLanguage.trim(),
-        responseStyle: editResponseStyle
+        responseStyle: editResponseStyle,
+        chatProviderCredentialId: editChatProviderCredentialId || null
       })) as Partial<Bot>;
       setBots((rows) =>
         rows.map((bot) => (bot.id === editingBot.id ? { ...bot, ...updated } : bot))
@@ -329,6 +336,7 @@ export default function BotManager({
             <label>
               Response style
               <select
+                name="responseStyle"
                 value={editResponseStyle}
                 onChange={(event) => setEditResponseStyle(event.target.value)}
               >
@@ -338,6 +346,24 @@ export default function BotManager({
                 <option value="technical">Technical</option>
               </select>
             </label>
+            <label>
+              Chat provider and model
+              <select
+                name="chatProviderCredentialId"
+                value={editChatProviderCredentialId}
+                onChange={(event) => setEditChatProviderCredentialId(event.target.value)}
+              >
+                <option value="">Use workspace default</option>
+                {chatProviders.map((provider) => (
+                  <option key={provider.id} value={provider.id}>
+                    {provider.provider} · {provider.model}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {chatProviders.length === 0 && (
+              <p>No chat provider is configured yet. Add one in AI providers to assign it here.</p>
+            )}
             <div className="inline-actions">
               <button
                 type="submit"

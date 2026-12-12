@@ -23,6 +23,14 @@ const tenant = '12121212-1212-4121-8121-121212121212',
   publicId = '16161616-1616-4161-8161-161616161616';
 const request = (path: string, init: RequestInit = {}) =>
   new Request(`https://app.example.test${path}`, init);
+async function waitForStableRateLimitWindow() {
+  const result = await db.query<{ seconds: number }>(
+    `SELECT EXTRACT(EPOCH FROM (date_trunc('minute', clock_timestamp()) + interval '1 minute' - clock_timestamp()))::float8 AS seconds`
+  );
+  const seconds = result.rows[0]?.seconds ?? 0;
+  if (seconds < 3)
+    await new Promise((resolve) => setTimeout(resolve, Math.ceil(seconds + 1) * 1000));
+}
 live('HTTP security integration', () => {
   beforeAll(async () => {
     db = createDatabase(url!);
@@ -487,6 +495,7 @@ live('HTTP security integration', () => {
     expect(last?.headers.get('retry-after')).toBe('60');
   });
   it('rate limits MCP transport requests', async () => {
+    await waitForStableRateLimitWindow();
     const forwarded = 'mcp-rate-' + crypto.randomUUID();
     let last: Response | undefined;
     for (let i = 0; i < 61; i++) {
@@ -517,6 +526,7 @@ live('HTTP security integration', () => {
   });
 
   it('rate limits MCP transport requests', async () => {
+    await waitForStableRateLimitWindow();
     const forwarded = 'mcp-rate-' + crypto.randomUUID();
     let last: Response | undefined;
     for (let i = 0; i < 61; i++) {
@@ -1069,10 +1079,25 @@ live('HTTP security integration', () => {
       'x-csrf-token': 'settings'
     };
     const bot = crypto.randomUUID();
+    const chatProviderId = crypto.randomUUID();
+    const embeddingProviderId = crypto.randomUUID();
+    const foreignProviderId = crypto.randomUUID();
     await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+      Promise.all([
+        c.query(
+          "INSERT INTO chatbots(id,tenant_id,name,welcome_message,language) VALUES($1,app_tenant_id(),'Editable fixture','Original welcome','en')",
+          [bot]
+        ),
+        c.query(
+          "INSERT INTO provider_credentials(id,tenant_id,kind,provider,model,encrypted_secret,encryption_key_id) VALUES($1,app_tenant_id(),'chat','gemini','tenant-chat-model',decode('00','hex'),'test'),($2,app_tenant_id(),'embedding','openai','tenant-embedding-model',decode('00','hex'),'test')",
+          [chatProviderId, embeddingProviderId]
+        )
+      ])
+    );
+    await db.withTenantScope({ tenantId: other, userId: owner }, (c) =>
       c.query(
-        "INSERT INTO chatbots(id,tenant_id,name,welcome_message,language) VALUES($1,app_tenant_id(),'Editable fixture','Original welcome','en')",
-        [bot]
+        "INSERT INTO provider_credentials(id,tenant_id,kind,provider,model,encrypted_secret,encryption_key_id) VALUES($1,app_tenant_id(),'chat','gemini','foreign-chat-model',decode('00','hex'),'test')",
+        [foreignProviderId]
       )
     );
     const path = '/v1/tenants/' + tenant + '/chatbots/' + bot;
@@ -1094,6 +1119,29 @@ live('HTTP security integration', () => {
           )
         ).status
       ).toBe(400);
+      expect(
+        (
+          await handler(
+            request(path, {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({ chatProviderCredentialId: 'invalid' })
+            })
+          )
+        ).status
+      ).toBe(400);
+      for (const invalidProviderId of [embeddingProviderId, foreignProviderId])
+        expect(
+          (
+            await handler(
+              request(path, {
+                method: 'PATCH',
+                headers,
+                body: JSON.stringify({ chatProviderCredentialId: invalidProviderId })
+              })
+            )
+          ).status
+        ).toBe(422);
       expect(
         (
           await handler(
@@ -1135,14 +1183,31 @@ live('HTTP security integration', () => {
         ).status
       ).toBe(403);
       expect(
-        (await handler(request(path, { method: 'PATCH', headers, body: JSON.stringify(payload) })))
-          .status
+        (
+          await handler(
+            request(path, {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({ ...payload, chatProviderCredentialId: chatProviderId })
+            })
+          )
+        ).status
       ).toBe(200);
+      expect(
+        (
+          await handler(
+            request(`/v1/tenants/${tenant}/providers/${chatProviderId}`, {
+              method: 'DELETE',
+              headers
+            })
+          )
+        ).status
+      ).toBe(409);
       await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
         expect(
           (
             await c.query(
-              'SELECT name,welcome_message,language,response_style FROM chatbots WHERE id=$1',
+              'SELECT name,welcome_message,language,response_style,chat_provider_credential_id FROM chatbots WHERE id=$1',
               [bot]
             )
           ).rows[0]
@@ -1150,12 +1215,81 @@ live('HTTP security integration', () => {
           name: payload.name,
           welcome_message: payload.welcomeMessage,
           language: payload.language,
-          response_style: payload.responseStyle
+          response_style: payload.responseStyle,
+          chat_provider_credential_id: chatProviderId
         });
       });
+      const member = crypto.randomUUID();
+      const memberSession = crypto.randomUUID();
+      const memberCsrf = crypto.randomUUID();
+      await db.query(
+        "INSERT INTO users(id,email,password_hash,status) VALUES($1,$2,'unused','active')",
+        [member, member + '@example.invalid']
+      );
+      await db.query(
+        "INSERT INTO sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '10 minutes')",
+        [member, hashToken(memberSession)]
+      );
+      await db.withTenantScope({ tenantId: tenant, userId: member }, (c) =>
+        c.query(
+          "INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES(app_tenant_id(),$1,'client_member','active')",
+          [member]
+        )
+      );
+      try {
+        expect(
+          (
+            await handler(
+              request(path, {
+                method: 'PATCH',
+                headers: {
+                  cookie: `session=${memberSession}; csrf=${memberCsrf}`,
+                  'x-csrf-token': memberCsrf
+                },
+                body: JSON.stringify({ chatProviderCredentialId: chatProviderId })
+              })
+            )
+          ).status
+        ).toBe(403);
+      } finally {
+        await db.query('DELETE FROM sessions WHERE user_id=$1', [member]);
+        await db.withTenantScope({ tenantId: tenant, userId: member }, async (c) => {
+          await c.query('DELETE FROM tenant_memberships WHERE user_id=$1', [member]);
+          await c.query('DELETE FROM users WHERE id=$1', [member]);
+        });
+      }
+      expect(
+        (
+          await handler(
+            request(path, {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({ chatProviderCredentialId: null })
+            })
+          )
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await handler(
+            request(`/v1/tenants/${tenant}/providers/${chatProviderId}`, {
+              method: 'DELETE',
+              headers
+            })
+          )
+        ).status
+      ).toBe(204);
     } finally {
       await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
-        c.query('DELETE FROM chatbots WHERE id=$1', [bot])
+        (async () => {
+          await c.query('DELETE FROM chatbots WHERE id=$1', [bot]);
+          await c.query('DELETE FROM provider_credentials WHERE id=ANY($1::uuid[])', [
+            [chatProviderId, embeddingProviderId]
+          ]);
+        })()
+      );
+      await db.withTenantScope({ tenantId: other, userId: owner }, (c) =>
+        c.query('DELETE FROM provider_credentials WHERE id=$1', [foreignProviderId])
       );
     }
   });

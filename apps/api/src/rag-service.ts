@@ -70,16 +70,21 @@ export class RagService {
       const bot = await client.query<{
         instructions: string;
         response_style: string;
+        chat_provider_credential_id: string | null;
         workspace_memory_enabled: boolean;
         personal_memory_enabled: boolean;
         auto_memory_capture_enabled: boolean;
       }>(
-        'SELECT instructions,response_style,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active=true',
+        'SELECT instructions,response_style,chat_provider_credential_id,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active=true',
         [input.chatbotId]
       );
       if (!bot.rows[0]) throw new RagServiceError('CHATBOT_UNAVAILABLE');
 
-      const chat = await this.credential(client, 'chat');
+      const chat = await this.credential(
+        client,
+        'chat',
+        bot.rows[0].chat_provider_credential_id ?? undefined
+      );
       const embedding = await this.credential(client, 'embedding');
       if (!chat) throw new RagServiceError('CHAT_PROVIDER_UNCONFIGURED');
       if (!embedding) throw new RagServiceError('EMBEDDING_PROVIDER_UNCONFIGURED');
@@ -346,11 +351,12 @@ export class RagService {
 
   private async credential(
     client: ScopedClient,
-    kind: 'chat' | 'embedding'
+    kind: 'chat' | 'embedding',
+    credentialId?: string
   ): Promise<Credential | undefined> {
     const result = await client.query<Credential>(
-      'SELECT provider,model,encrypted_secret,configuration FROM provider_credentials WHERE kind=$1 AND tenant_id=app_tenant_id() AND replaced_at IS NULL ORDER BY created_at DESC LIMIT 1',
-      [kind]
+      'SELECT provider,model,encrypted_secret,configuration FROM provider_credentials WHERE kind=$1 AND tenant_id=app_tenant_id() AND replaced_at IS NULL AND ($2::uuid IS NULL OR id=$2) ORDER BY created_at DESC LIMIT 1',
+      [kind, credentialId ?? null]
     );
     return result.rows[0];
   }

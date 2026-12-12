@@ -156,7 +156,7 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
       );
     }
     const ask = (question = 'ask') => post('chatbots/' + botId + '/playground', { question });
-    return { scope, post, ask, providerHttp };
+    return { scope, post, ask, providerHttp, botId };
   }
 
   it('withholds an unrelated weak positive Gemini match before calling the chat model', async () => {
@@ -201,6 +201,48 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
         { role: 'user', content: 'playground history check' }
       ]);
     }
+  });
+
+  it('uses only the chat provider credential selected by this chatbot', async () => {
+    const f = await fixture({}, true);
+    const selectedProviderId = randomUUID();
+    await db.withTenantScope(f.scope, async (c) => {
+      await c.query(
+        "INSERT INTO provider_credentials(id,tenant_id,kind,provider,model,encrypted_secret,encryption_key_id) VALUES($1,app_tenant_id(),'chat','gemini','gemini-agent-model',$2,'test')",
+        [selectedProviderId, encryptCredential('scoped-gemini-test-key')]
+      );
+      await c.query('UPDATE chatbots SET chat_provider_credential_id=$2 WHERE id=$1', [
+        f.botId,
+        selectedProviderId
+      ]);
+    });
+    f.providerHttp.mockImplementation(async (url) => {
+      if (String(url).includes('/models/gemini-agent-model:generateContent'))
+        return Response.json({
+          candidates: [{ content: { parts: [{ text: 'Selected chatbot model answer' }] } }],
+          usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2 }
+        });
+      if (String(url).endsWith('/embeddings'))
+        return Response.json({ data: [{ embedding: [1, 0] }], usage: { prompt_tokens: 3 } });
+      return Response.json({
+        choices: [{ message: { content: 'The workspace default must not answer' } }],
+        usage: { prompt_tokens: 2, completion_tokens: 2 }
+      });
+    });
+    const response = await f.ask('Use this chatbot selected provider');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'answered',
+      answer: 'Selected chatbot model answer'
+    });
+    expect(
+      f.providerHttp.mock.calls.some(([url]) =>
+        String(url).includes('/models/gemini-agent-model:generateContent')
+      )
+    ).toBe(true);
+    expect(
+      f.providerHttp.mock.calls.some(([url]) => String(url).includes('/chat/completions'))
+    ).toBe(false);
   });
 
   it('ignores a legacy scheduled term cancelled before it started', async () => {

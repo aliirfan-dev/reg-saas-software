@@ -195,6 +195,7 @@ try {
   const { Pool } = await import('pg');
   const fixturePool = new Pool({ connectionString: databaseUrl.href, max: 1 });
   const fixtureClient = await fixturePool.connect();
+  let browserChatProviderId;
   try {
     await fixtureClient.query('BEGIN');
     await fixtureClient.query(
@@ -209,6 +210,10 @@ try {
               now()+interval '30 days',app_user_id(),app_user_id()
          FROM generate_series(0,100) AS g`
     );
+    const provider = await fixtureClient.query(
+      "INSERT INTO provider_credentials(tenant_id,kind,provider,model,encrypted_secret,encryption_key_id) VALUES(app_tenant_id(),'chat','gemini','browser-fixture-model',decode('00','hex'),'aes-256-gcm-v1') RETURNING id"
+    );
+    browserChatProviderId = provider.rows[0].id;
     await fixtureClient.query('COMMIT');
   } catch (error) {
     await fixtureClient.query('ROLLBACK');
@@ -475,7 +480,12 @@ try {
       editedLanguage
     );
     await evaluate(
-      "(()=>{const e=document.querySelector('select');if(!e)throw Error('response style field missing');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,'concise');e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true})()"
+      "(()=>{const e=document.querySelector('select[name=responseStyle]');if(!e)throw Error('response style field missing');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,'concise');e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true})()"
+    );
+    await evaluate(
+      "(()=>{const e=document.querySelector('select[name=chatProviderCredentialId]');if(!e)throw Error('chat provider field missing');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e," +
+        JSON.stringify(browserChatProviderId) +
+        ");e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true})()"
     );
     await evaluate(
       "(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Save assistant settings').click())()"
@@ -490,7 +500,7 @@ try {
         [tenantId, identity.userId]
       );
       const saved = await verificationClient.query(
-        'SELECT name,welcome_message,language,response_style FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id()',
+        'SELECT name,welcome_message,language,response_style,chat_provider_credential_id FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id()',
         [bots[0].id]
       );
       assert.deepEqual(
@@ -499,7 +509,8 @@ try {
           name: editedName,
           welcome_message: editedWelcome,
           language: editedLanguage,
-          response_style: 'concise'
+          response_style: 'concise',
+          chat_provider_credential_id: browserChatProviderId
         },
         'The browser save persisted every chatbot setting in the isolated PostgreSQL database'
       );
@@ -530,7 +541,7 @@ try {
     );
     await until(() => evaluate('document.body.innerText.includes("Edit assistant")'));
     const persistedSettings = await evaluate(
-      '(()=>({name:document.querySelector(\'section[aria-labelledby="assistant-settings-title"] input[maxlength="120"]\')?.value,welcome:document.querySelector(\'section[aria-labelledby="assistant-settings-title"] input[maxlength="500"]\')?.value,language:document.querySelector(\'section[aria-labelledby="assistant-settings-title"] input[maxlength="32"]\')?.value,responseStyle:document.querySelector("section[aria-labelledby=assistant-settings-title] select")?.value,overflow:document.documentElement.scrollWidth>innerWidth}))()'
+      '(()=>({name:document.querySelector(\'section[aria-labelledby="assistant-settings-title"] input[maxlength="120"]\')?.value,welcome:document.querySelector(\'section[aria-labelledby="assistant-settings-title"] input[maxlength="500"]\')?.value,language:document.querySelector(\'section[aria-labelledby="assistant-settings-title"] input[maxlength="32"]\')?.value,responseStyle:document.querySelector("select[name=responseStyle]")?.value,chatProviderCredentialId:document.querySelector("select[name=chatProviderCredentialId]")?.value,overflow:document.documentElement.scrollWidth>innerWidth}))()'
     );
     assert.deepEqual(
       persistedSettings,
@@ -539,6 +550,7 @@ try {
         welcome: editedWelcome,
         language: editedLanguage,
         responseStyle: 'concise',
+        chatProviderCredentialId: browserChatProviderId,
         overflow: false
       },
       'All assistant settings persist after a browser reload without horizontal overflow'
