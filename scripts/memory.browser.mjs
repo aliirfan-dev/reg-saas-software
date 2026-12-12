@@ -514,6 +514,12 @@ try {
         },
         'The browser save persisted every chatbot setting in the isolated PostgreSQL database'
       );
+      await verificationClient.query(
+        `INSERT INTO usage_records(tenant_id,chatbot_id,kind,outcome,provider,model,input_tokens,output_tokens,estimated_cost_micros,duration_ms)
+         VALUES(app_tenant_id(),$1,'chat','succeeded','browser-fixture','fixture',12,8,1234,80),
+               (app_tenant_id(),$1,'embedding','failed','browser-fixture','fixture',3,0,234,220)`,
+        [bots[0].id]
+      );
       await verificationClient.query('COMMIT');
     } catch (error) {
       await verificationClient.query('ROLLBACK');
@@ -557,9 +563,13 @@ try {
     );
     bots[0].name = editedName;
     const controls = [
-      { label: 'Workspace memory', key: 'workspace_memory_enabled' },
-      { label: 'Personal memory', key: 'personal_memory_enabled' },
-      { label: 'Opt-in extraction', key: 'auto_memory_capture_enabled' }
+      { label: 'Workspace memory', key: 'workspace_memory_enabled', notice: 'Workspace memory' },
+      { label: 'Personal memory', key: 'personal_memory_enabled', notice: 'Personal memory' },
+      {
+        label: 'Opt-in extraction',
+        key: 'auto_memory_capture_enabled',
+        notice: 'Opt-in memory extraction'
+      }
     ];
     for (const control of controls) {
       await navigate(settingsPath);
@@ -570,6 +580,13 @@ try {
       await evaluate(
         `(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(label)}).click())()`
       );
+      await until(
+        () =>
+          evaluate(
+            `document.body.innerText.includes(${JSON.stringify(`${control.notice} ${current ? 'disabled' : 'enabled'} for ${bots[0].name}.`)})`
+          ),
+        `${control.label} setting update was not acknowledged`
+      );
       await navigate(settingsPath);
       const persisted = await evaluate('document.body.innerText');
       assert.ok(
@@ -578,6 +595,35 @@ try {
       );
       bots[0][control.key] = !current;
     }
+    await navigate(new URL(`/dashboard/chatbots/${bots[0].id}/diagnostics`, app).href);
+    await until(() => evaluate('document.body.innerText.includes("Execution analytics")'));
+    const analyticsText = await evaluate('document.body.innerText');
+    assert.ok(analyticsText.includes('23 recorded tokens'));
+    assert.ok(analyticsText.includes('150 ms average'));
+    assert.ok(analyticsText.includes('1,468 recorded cost estimate'));
+    await screenshot(1440, 1000, 'agent-analytics-1440.png');
+    await screenshot(768, 1024, 'agent-analytics-768.png');
+    await screenshot(390, 844, 'agent-analytics-390.png', true);
+    for (const width of [1440, 768, 390]) {
+      const height = width === 768 ? 1024 : width === 390 ? 844 : 1000;
+      await send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: width === 390,
+        screenWidth: width,
+        screenHeight: height
+      });
+      assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+    }
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 1000,
+      deviceScaleFactor: 1,
+      mobile: false,
+      screenWidth: 1440,
+      screenHeight: 1000
+    });
     await navigate(new URL('/dashboard/memory', app).href);
     const instructionsPath = new URL(`/dashboard/chatbots/${bots[0].id}/instructions`, app).href;
     await navigate(instructionsPath);
@@ -709,7 +755,10 @@ try {
         'chatbot-settings-390.png',
         'agent-builder-1440.png',
         'agent-builder-768.png',
-        'agent-builder-390.png'
+        'agent-builder-390.png',
+        'agent-analytics-1440.png',
+        'agent-analytics-768.png',
+        'agent-analytics-390.png'
       ].map((name) => join(screenshots, name)),
       providerBackedAutomaticCapture:
         'UNVERIFIED: disposable smoke tenant has no provider credentials',

@@ -73,12 +73,17 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
   }
   // After dispatch, finish reconciling the real receipt even if the socket closes.
   let result: T;
+  const providerStartedAt = performance.now();
+  let providerDurationMs: number | undefined;
+  const finishProviderTiming = () =>
+    Math.min(2147483647, Math.max(0, Math.round(performance.now() - providerStartedAt)));
   try {
     result = await call(
       Number.isFinite(hold.remaining) && meter.kind === 'chat'
         ? hold.remaining - inputAllowance
         : undefined
     );
+    providerDurationMs = finishProviderTiming();
     if (
       !Number.isSafeInteger(result.inputTokens) ||
       result.inputTokens < 0 ||
@@ -87,10 +92,11 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
     )
       throw new Error('Unconfirmed provider usage');
   } catch (error) {
+    providerDurationMs ??= finishProviderTiming();
     // Without a receipt a timeout may already have incurred a charge. Keep the hold.
     await db.withTenantScope(scope, (c) =>
       c.query(
-        "INSERT INTO usage_records(id,tenant_id,chatbot_id,document_id,kind,outcome,provider,model,failure_code,created_at) VALUES(COALESCE($6::uuid,gen_random_uuid()),app_tenant_id(),$1,$2,$3,'failed',$4,$5,$7,$8)",
+        "INSERT INTO usage_records(id,tenant_id,chatbot_id,document_id,kind,outcome,provider,model,failure_code,created_at,duration_ms) VALUES(COALESCE($6::uuid,gen_random_uuid()),app_tenant_id(),$1,$2,$3,'failed',$4,$5,$7,$8,$9)",
         [
           meter.chatbotId ?? null,
           meter.documentId ?? null,
@@ -101,7 +107,8 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
           error instanceof ProviderError && error.status === 429
             ? 'PROVIDER_RATE_LIMITED'
             : 'USAGE_UNCONFIRMED',
-          hold.authorizedAt
+          hold.authorizedAt,
+          providerDurationMs
         ]
       )
     );
@@ -112,7 +119,7 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
       "SELECT pg_advisory_xact_lock(hashtext(app_tenant_id()::text || ':provider-budget'))"
     );
     await c.query(
-      "INSERT INTO usage_records(tenant_id,chatbot_id,document_id,kind,outcome,provider,model,input_tokens,output_tokens,created_at) VALUES(app_tenant_id(),$1,$2,$3,'succeeded',$4,$5,$6,$7,$8)",
+      "INSERT INTO usage_records(tenant_id,chatbot_id,document_id,kind,outcome,provider,model,input_tokens,output_tokens,created_at,duration_ms) VALUES(app_tenant_id(),$1,$2,$3,'succeeded',$4,$5,$6,$7,$8,$9)",
       [
         meter.chatbotId ?? null,
         meter.documentId ?? null,
@@ -121,7 +128,8 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
         meter.model,
         result.inputTokens,
         result.outputTokens ?? 0,
-        hold.authorizedAt
+        hold.authorizedAt,
+        providerDurationMs
       ]
     );
     if (hold.id)

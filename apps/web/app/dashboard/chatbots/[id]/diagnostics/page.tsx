@@ -11,7 +11,20 @@ type Diagnostic = {
     failed: number;
     indexed: number;
   };
-  usage: { last_answer_at: string | null; failed_last_day: number };
+  usage: {
+    last_answer_at: string | null;
+    requests_last_day: number;
+    tokens_last_day: string;
+    estimated_cost_micros_last_day: string;
+    average_latency_ms_last_day: number | null;
+    latency_samples_last_day: number;
+    failed_last_day: number;
+    requests_last_30_days: number;
+    tokens_last_30_days: string;
+    estimated_cost_micros_last_30_days: string;
+    average_latency_ms_last_30_days: number | null;
+    latency_samples_last_30_days: number;
+  };
   providers: { kind: string; model: string; provider: string; validated_at: string | null }[];
   entitlement: { status: string; usageAllowed: boolean };
 };
@@ -37,7 +50,7 @@ export default async function Diagnostics({ params }: { params: Promise<{ id: st
     );
   const d = (await r.json()) as Diagnostic;
   return (
-    <main className="page">
+    <main className="page chatbot-diagnostics">
       <PageIntro
         title={d.chatbot.name}
         description="Inspect recorded requests, indexing progress and the current provider configuration."
@@ -57,14 +70,57 @@ export default async function Diagnostics({ params }: { params: Promise<{ id: st
         <Link href="/dashboard/knowledge-base">Review documents</Link>
       </section>
       <section className="panel">
-        <h2>Requests and access</h2>
+        <h2>Execution analytics</h2>
         <p>
           Last recorded successful chat:{' '}
           {d.usage.last_answer_at
-            ? new Date(d.usage.last_answer_at).toISOString()
+            ? new Date(d.usage.last_answer_at).toLocaleString()
             : 'None recorded'}
         </p>
+        <div className="analytics-grid">
+          <article>
+            <h3>Last 24 hours</h3>
+            <p>{d.usage.requests_last_day} provider requests</p>
+            <p>{Number(d.usage.tokens_last_day).toLocaleString()} recorded tokens</p>
+            <p>
+              {d.usage.average_latency_ms_last_day === null
+                ? 'Latency unavailable'
+                : `${Math.round(d.usage.average_latency_ms_last_day)} ms average`}
+              {d.usage.latency_samples_last_day > 0 &&
+                ` · ${d.usage.latency_samples_last_day} measured calls`}
+            </p>
+            <p>
+              {Number(d.usage.estimated_cost_micros_last_day) > 0
+                ? `${Number(d.usage.estimated_cost_micros_last_day).toLocaleString()} recorded cost estimate · micros`
+                : 'Provider cost estimate unavailable'}
+            </p>
+          </article>
+          <article>
+            <h3>Last 30 days</h3>
+            <p>{d.usage.requests_last_30_days} provider requests</p>
+            <p>{Number(d.usage.tokens_last_30_days).toLocaleString()} recorded tokens</p>
+            <p>
+              {d.usage.average_latency_ms_last_30_days === null
+                ? 'Latency unavailable'
+                : `${Math.round(d.usage.average_latency_ms_last_30_days)} ms average`}
+              {d.usage.latency_samples_last_30_days > 0 &&
+                ` · ${d.usage.latency_samples_last_30_days} measured calls`}
+            </p>
+            <p>
+              {Number(d.usage.estimated_cost_micros_last_30_days) > 0
+                ? `${Number(d.usage.estimated_cost_micros_last_30_days).toLocaleString()} recorded cost estimate · micros`
+                : 'Provider cost estimate unavailable'}
+            </p>
+          </article>
+        </div>
         <p>Failed provider operations in the last 24 hours: {d.usage.failed_last_day}</p>
+        <p>
+          These figures come from stored provider receipts. Cost is shown only when an estimate
+          exists.
+        </p>
+      </section>
+      <section className="panel">
+        <h2>Requests and access</h2>
         <p>
           Subscription: {d.entitlement.status}. Usage{' '}
           {d.entitlement.usageAllowed
@@ -86,7 +142,7 @@ export default async function Diagnostics({ params }: { params: Promise<{ id: st
             <p key={p.kind}>
               {p.kind} · {p.provider} · {p.model} ·{' '}
               {p.validated_at
-                ? 'Last validated ' + new Date(p.validated_at).toISOString()
+                ? 'Last validated ' + new Date(p.validated_at).toLocaleString()
                 : 'No validation recorded'}
             </p>
           ))

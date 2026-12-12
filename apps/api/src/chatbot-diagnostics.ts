@@ -27,7 +27,17 @@ export async function chatbotDiagnostics(c: ScopedClient, botId: string) {
   const usage = (
     await c.query(
       `SELECT max(created_at) FILTER(WHERE kind='chat' AND outcome='succeeded') AS last_answer_at,
- count(*) FILTER(WHERE outcome='failed' AND created_at>=now()-interval '24 hours')::int AS failed_last_day
+ count(*) FILTER(WHERE created_at>=now()-interval '24 hours')::int AS requests_last_day,
+ coalesce(sum(input_tokens::bigint+output_tokens) FILTER(WHERE created_at>=now()-interval '24 hours'),0)::text AS tokens_last_day,
+ coalesce(sum(estimated_cost_micros) FILTER(WHERE created_at>=now()-interval '24 hours'),0)::text AS estimated_cost_micros_last_day,
+ avg(duration_ms) FILTER(WHERE created_at>=now()-interval '24 hours')::double precision AS average_latency_ms_last_day,
+ count(duration_ms) FILTER(WHERE created_at>=now()-interval '24 hours')::int AS latency_samples_last_day,
+ count(*) FILTER(WHERE outcome='failed' AND created_at>=now()-interval '24 hours')::int AS failed_last_day,
+ count(*) FILTER(WHERE created_at>=now()-interval '30 days')::int AS requests_last_30_days,
+ coalesce(sum(input_tokens::bigint+output_tokens) FILTER(WHERE created_at>=now()-interval '30 days'),0)::text AS tokens_last_30_days,
+ coalesce(sum(estimated_cost_micros) FILTER(WHERE created_at>=now()-interval '30 days'),0)::text AS estimated_cost_micros_last_30_days,
+ avg(duration_ms) FILTER(WHERE created_at>=now()-interval '30 days')::double precision AS average_latency_ms_last_30_days,
+ count(duration_ms) FILTER(WHERE created_at>=now()-interval '30 days')::int AS latency_samples_last_30_days
  FROM usage_records WHERE tenant_id=app_tenant_id() AND chatbot_id=$1`,
       [botId]
     )

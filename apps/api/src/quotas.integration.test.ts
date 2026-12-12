@@ -552,9 +552,13 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
     expect((await f.ask()).status).toBe(429);
     expect(f.providerHttp).toHaveBeenCalledTimes(1);
     const totals = await db.withTenantScope(f.scope, (c) =>
-      c.query('SELECT kind,input_tokens FROM usage_records WHERE tenant_id=app_tenant_id()')
+      c.query(
+        'SELECT kind,input_tokens,duration_ms FROM usage_records WHERE tenant_id=app_tenant_id()'
+      )
     );
-    expect(totals.rows).toEqual([{ kind: 'embedding', input_tokens: 3 }]);
+    expect(totals.rows).toHaveLength(1);
+    expect(totals.rows[0]).toMatchObject({ kind: 'embedding', input_tokens: 3 });
+    expect(totals.rows[0]?.duration_ms).toEqual(expect.any(Number));
   });
 
   it('rejects the seven-token workflow under a six-token ceiling before completion', async () => {
@@ -580,10 +584,15 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
     expect(f.providerHttp).toHaveBeenCalledTimes(1);
     const result = await db.withTenantScope(f.scope, (c) =>
       c.query(
-        'SELECT r.reserved_tokens::int,u.failure_code FROM token_reservations r JOIN usage_records u ON u.id=r.id WHERE r.tenant_id=app_tenant_id()'
+        'SELECT r.reserved_tokens::int,u.failure_code,u.duration_ms FROM token_reservations r JOIN usage_records u ON u.id=r.id WHERE r.tenant_id=app_tenant_id()'
       )
     );
-    expect(result.rows).toEqual([{ reserved_tokens: 100, failure_code: 'USAGE_UNCONFIRMED' }]);
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({
+      reserved_tokens: 100,
+      failure_code: 'USAGE_UNCONFIRMED'
+    });
+    expect(result.rows[0]?.duration_ms).toEqual(expect.any(Number));
   });
 
   it.each([0, 1])(

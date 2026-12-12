@@ -1725,6 +1725,68 @@ live('HTTP security integration', () => {
     expect((await get(tenant, crypto.randomUUID())).status).toBe(404);
     expect((await get(other, publicBot)).status).toBe(403);
   });
+  it('reports real per-chatbot request, token, cost and latency aggregates within the tenant', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const diagnosticBot = crypto.randomUUID();
+    const scope = { tenantId: tenant, userId: owner };
+    let usageIds: string[] = [];
+    try {
+      await db.withTenantScope(scope, async (c) => {
+        await c.query(
+          "INSERT INTO chatbots(id,tenant_id,name,is_active) VALUES($1,app_tenant_id(),'Analytics fixture',true)",
+          [diagnosticBot]
+        );
+        const inserted = await c.query<{ id: string }>(
+          `INSERT INTO usage_records(tenant_id,chatbot_id,kind,outcome,provider,model,input_tokens,output_tokens,estimated_cost_micros,duration_ms)
+           VALUES(app_tenant_id(),$1,'chat','succeeded','fixture','fixture',12,8,1234,80),
+                 (app_tenant_id(),$1,'embedding','failed','fixture','fixture',3,0,234,220)
+           RETURNING id`,
+          [diagnosticBot]
+        );
+        usageIds = inserted.rows.map((row) => row.id);
+      });
+      const response = await handler(
+        request(`/v1/tenants/${tenant}/chatbots/${diagnosticBot}/diagnostics`, {
+          headers: { cookie: 'session=' + session!.token }
+        })
+      );
+      expect(response.status).toBe(200);
+      const data = await response.json();
+      expect(data.usage).toMatchObject({
+        requests_last_day: 2,
+        tokens_last_day: '23',
+        estimated_cost_micros_last_day: '1468',
+        average_latency_ms_last_day: 150,
+        latency_samples_last_day: 2,
+        failed_last_day: 1,
+        requests_last_30_days: 2,
+        tokens_last_30_days: '23',
+        estimated_cost_micros_last_30_days: '1468',
+        average_latency_ms_last_30_days: 150,
+        latency_samples_last_30_days: 2
+      });
+      const foreign = await handler(
+        request(`/v1/tenants/${other}/chatbots/${diagnosticBot}/diagnostics`, {
+          headers: { cookie: 'session=' + session!.token }
+        })
+      );
+      expect(foreign.status).toBe(403);
+    } finally {
+      await db.withTenantScope(scope, async (c) => {
+        if (usageIds.length)
+          await c.query(
+            'DELETE FROM usage_records WHERE tenant_id=app_tenant_id() AND id=ANY($1::uuid[])',
+            [usageIds]
+          );
+        await c.query('DELETE FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1', [
+          diagnosticBot
+        ]);
+      });
+    }
+  });
   it('rejects conflicting profile edits and keeps contact details out of external account summaries', async () => {
     const auth = new AuthenticationService(db),
       session = await auth.register(
