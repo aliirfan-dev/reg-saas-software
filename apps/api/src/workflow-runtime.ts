@@ -7,6 +7,8 @@ type Task = {
   actor_id: string;
   step: number;
   attempt: number;
+  approved_step: number | null;
+  approved_revision: string | null;
   input: string;
   result: RagResponse | null;
   steps: Step[];
@@ -51,7 +53,7 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
     }
     const r = (
       await c.query<Task>(
-        "SELECT r.id,r.actor_id,r.step,r.attempt,r.input,r.result,v.steps FROM agent_runs r JOIN agent_workflow_versions v ON (v.tenant_id,v.workflow_id,v.revision)=(r.tenant_id,r.workflow_id,r.revision) JOIN agent_workflows w ON w.id=r.workflow_id AND w.tenant_id=r.tenant_id WHERE r.tenant_id=app_tenant_id() AND r.state='queued' AND r.next_at<=now() AND w.state='active' ORDER BY r.next_at,r.id LIMIT 1 FOR UPDATE OF r"
+        "SELECT r.id,r.actor_id,r.step,r.attempt,r.input,r.result,r.approved_step,r.approved_revision,v.steps FROM agent_runs r JOIN agent_workflow_versions v ON (v.tenant_id,v.workflow_id,v.revision)=(r.tenant_id,r.workflow_id,r.revision) JOIN agent_workflows w ON w.id=r.workflow_id AND w.tenant_id=r.tenant_id WHERE r.tenant_id=app_tenant_id() AND r.state='queued' AND r.next_at<=now() AND w.state='active' ORDER BY r.next_at,r.id LIMIT 1 FOR UPDATE OF r"
       )
     ).rows[0];
     if (!r) return null;
@@ -69,13 +71,26 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
     }
     if (step.kind === 'agent') {
       const permitted = await c.query(
-        'SELECT id FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active AND allow_workflow_rag',
+        `SELECT b.workflow_approval_required,
+          (SELECT max(revision) FROM agent_revisions WHERE tenant_id=b.tenant_id AND chatbot_id=b.id) AS revision
+          FROM chatbots b WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active AND allow_workflow_rag FOR SHARE`,
         [step.bot]
       );
       if (!permitted.rows.length) {
         await c.query(
           "UPDATE agent_runs SET state='failed',error='AGENT_ACCESS_REVOKED' WHERE tenant_id=app_tenant_id() AND id=$1",
           [r.id]
+        );
+        return null;
+      }
+      const policy = permitted.rows[0]!;
+      if (
+        policy.workflow_approval_required &&
+        (r.approved_step !== r.step || r.approved_revision !== policy.revision)
+      ) {
+        await c.query(
+          "UPDATE agent_runs SET state='approval',approval_revision=$2,approved_step=NULL,approved_revision=NULL WHERE id=$1 AND tenant_id=app_tenant_id()",
+          [r.id, policy.revision]
         );
         return null;
       }
@@ -86,6 +101,7 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
       return {
         r,
         bot: step.bot,
+        revision: policy.revision as string,
         question:
           step.context === 'previous' && r.result?.status === 'answered'
             ? (r.input + '\nPrior specialist response:\n' + r.result.answer).slice(0, 4000)
@@ -112,7 +128,14 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
   const { r, bot, question } = claim;
   let result: RagResponse;
   try {
-    result = await rag.answer({ tenantId: tenant, userId: r.actor_id, chatbotId: bot, question });
+    result = await rag.answer({
+      tenantId: tenant,
+      userId: r.actor_id,
+      chatbotId: bot,
+      question,
+      agentRunId: r.id,
+      agentRevision: claim.revision
+    });
   } catch (e) {
     const code = e instanceof RagServiceError ? e.code : 'CALL_OUTCOME_UNKNOWN';
     const retry = code === 'PROVIDER_RATE_LIMITED' && r.attempt < 2;
@@ -132,6 +155,7 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
     if (updated.rows.length)
       await logStep(c, r, 'agent', {
         bot,
+        revision: claim.revision,
         status: result.status,
         sources: result.sources.map((s) => s.chunkId)
       });

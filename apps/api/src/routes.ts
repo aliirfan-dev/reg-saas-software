@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { eventSettings } from './event-delivery.js';
 import { manageMcp, oauth } from './mcp-auth.js';
 import { mcpRequest } from './mcp-server.js';
@@ -109,6 +110,29 @@ class PlanLimitError extends Error {
   }
 }
 
+const assistantSettings = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  welcomeMessage: z.string().trim().min(1).max(500).optional(),
+  language: z
+    .string()
+    .max(32)
+    .regex(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/)
+    .optional(),
+  instructions: z.string().max(8000).optional(),
+  responseStyle: z.enum(['professional', 'concise', 'friendly', 'technical']).optional(),
+  branding: z.record(z.string(), z.unknown()).optional(),
+  chatProviderCredentialId: z.uuid().nullable().optional()
+});
+const assistantPatch = assistantSettings
+  .partial()
+  .extend({
+    isActive: z.boolean().optional(),
+    allowedDomains: z.array(z.string()).max(100).optional(),
+    workspaceMemoryEnabled: z.boolean().optional(),
+    personalMemoryEnabled: z.boolean().optional(),
+    autoMemoryCaptureEnabled: z.boolean().optional()
+  })
+  .refine((value) => Object.keys(value).length > 0);
 type Resource = 'chatbots' | 'documents' | 'storageBytes';
 async function enforcePlanLimits(
   client: ScopedClient,
@@ -726,19 +750,36 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       return json({ error: 'FORBIDDEN' }, 403);
     if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
     if (await limited('playground', 20)) return json({ error: 'RATE_LIMITED' }, 429);
-    const v = body as { question?: unknown; capturePersonalMemory?: unknown } | null;
-    if (typeof v?.question !== 'string' || !v.question.trim() || v.question.length > 4000 || !s.rag)
+    const input = z
+      .strictObject({
+        question: z.string().max(4000).trim().min(1),
+        capturePersonalMemory: z.boolean().optional(),
+        retrieval: z
+          .strictObject({
+            sourceId: z.uuid().optional(),
+            maxChunks: z.number().int().min(1).max(8).optional(),
+            includeMemories: z.boolean().optional()
+          })
+          .optional()
+      })
+      .safeParse(body);
+    if (!input.success || !uuidPattern.test(botId) || !s.rag)
       return json({ error: 'INVALID_INPUT' }, 400);
-    if (v.capturePersonalMemory !== undefined && typeof v.capturePersonalMemory !== 'boolean')
+    const v = input.data;
+    if (
+      v.capturePersonalMemory &&
+      (v.retrieval?.sourceId || v.retrieval?.includeMemories === false)
+    )
       return json({ error: 'INVALID_INPUT' }, 400);
     try {
-      const question = v.question.trim();
+      const question = v.question;
       const scope = { tenantId, userId: principal.userId };
       const answer = await s.rag.answer({
         ...scope,
         chatbotId: botId,
         question,
-        capturePersonalMemory: v.capturePersonalMemory === true
+        capturePersonalMemory: v.capturePersonalMemory === true,
+        ...(v.retrieval ? { retrieval: v.retrieval } : {})
       });
       const conversationId = await s.database.withTenantScope(scope, async (client) => {
         const created = await client.query<{ id: string }>(
@@ -766,7 +807,10 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       )
         return json({ error: error.code }, 429);
       if (error instanceof RagServiceError)
-        return json({ error: error.code }, error.code === 'CHATBOT_UNAVAILABLE' ? 404 : 422);
+        return json(
+          { error: error.code },
+          error.code === 'CHATBOT_UNAVAILABLE' || error.code === 'SOURCE_UNAVAILABLE' ? 404 : 422
+        );
       return json({ error: 'RAG_UNAVAILABLE' }, 422);
     }
   }
@@ -2089,39 +2133,51 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           await s.database.withTenantScope(access, (c) =>
             c
               .query(
-                'SELECT id, public_id, name, welcome_message, language, instructions, response_style, chat_provider_credential_id, branding, allowed_domains, workspace_memory_enabled, personal_memory_enabled, auto_memory_capture_enabled, is_active, created_at FROM chatbots ORDER BY created_at DESC'
+                'SELECT id, public_id, name, welcome_message, language, instructions, response_style, chat_provider_credential_id, branding, allowed_domains, workspace_memory_enabled, personal_memory_enabled, auto_memory_capture_enabled, is_active, archived_at, created_at FROM chatbots WHERE tenant_id=app_tenant_id() ORDER BY archived_at NULLS FIRST, created_at DESC'
               )
               .then((x) => x.rows)
           )
         );
-      if (r.method !== 'GET' && (!csrf(r) || (await limited('chatbot', 30))))
-        return json({ error: 'CSRF_INVALID' }, 403);
-      if (r.method === 'POST' && bots && body) {
-        const v = body as {
-          name?: string;
-          welcomeMessage?: string;
-          language?: string;
-          instructions?: string;
-          responseStyle?: string;
-          branding?: unknown;
-        };
-        const name = v.name?.trim();
-        if (!name) return json({ error: 'INVALID_INPUT' }, 400);
+      if (r.method !== 'GET' && !csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+      if (r.method !== 'GET' && (await limited('chatbot', 30)))
+        return json({ error: 'RATE_LIMITED' }, 429);
+      const owner =
+        principal.isSuperAdmin || principal.memberships.get(tenantId) === 'client_owner';
+      if (bot && !uuidPattern.test(bot[2]!)) return json({ error: 'INVALID_CHATBOT' }, 400);
+      if (r.method === 'POST' && bots) {
+        const input = assistantSettings.safeParse(body);
+        if (!input.success) return json({ error: 'INVALID_INPUT' }, 400);
+        const v = input.data;
+        if ((v.instructions !== undefined || v.chatProviderCredentialId !== undefined) && !owner)
+          return json({ error: 'FORBIDDEN' }, 403);
+        const name = v.name;
         try {
           const result = await s.database.withTenantScope(access, async (c) => {
             await enforcePlanLimits(c, [['chatbots', 1]]);
+            if (
+              v.chatProviderCredentialId &&
+              !(
+                await c.query(
+                  "SELECT id FROM provider_credentials WHERE tenant_id=app_tenant_id() AND id=$1 AND kind='chat' AND replaced_at IS NULL FOR SHARE",
+                  [v.chatProviderCredentialId]
+                )
+              ).rows.length
+            )
+              return null;
             return c.query(
-              'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6) RETURNING id, public_id, name, welcome_message, language, instructions, response_style, allowed_domains, workspace_memory_enabled, personal_memory_enabled, auto_memory_capture_enabled, is_active',
+              'INSERT INTO chatbots (tenant_id,name,welcome_message,language,instructions,response_style,branding,chat_provider_credential_id) VALUES (app_tenant_id(),$1,$2,$3,$4,$5,$6,$7) RETURNING id, public_id, name, welcome_message, language, instructions, response_style, chat_provider_credential_id, archived_at, allowed_domains, workspace_memory_enabled, personal_memory_enabled, auto_memory_capture_enabled, is_active',
               [
                 name,
                 v.welcomeMessage?.trim() || 'How can I help you today?',
                 v.language?.trim() || 'en',
                 v.instructions?.trim() || '',
                 v.responseStyle?.trim() || 'professional',
-                v.branding ?? {}
+                v.branding ?? {},
+                v.chatProviderCredentialId ?? null
               ]
             );
           });
+          if (!result) return json({ error: 'CHAT_PROVIDER_CONFIGURATION_UNAVAILABLE' }, 422);
           return json(result.rows[0], 201);
         } catch (error) {
           if (error instanceof PlanLimitError)
@@ -2129,80 +2185,42 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           throw error;
         }
       }
-      if (r.method === 'PATCH' && bot && body) {
-        const v = body as {
-          name?: string;
-          welcomeMessage?: string;
-          language?: string;
-          instructions?: string;
-          responseStyle?: string;
-          branding?: unknown;
-          isActive?: boolean;
-          allowedDomains?: string[];
-          workspaceMemoryEnabled?: boolean;
-          personalMemoryEnabled?: boolean;
-          autoMemoryCaptureEnabled?: boolean;
-          chatProviderCredentialId?: string | null;
-        };
+      if (r.method === 'PATCH' && bot) {
+        if (body && typeof body === 'object' && 'archived' in body) {
+          if (!owner) return json({ error: 'FORBIDDEN' }, 403);
+          const action = z.strictObject({ archived: z.boolean() }).safeParse(body);
+          if (!action.success) return json({ error: 'INVALID_INPUT' }, 400);
+          const archive = action.data.archived;
+          return s.database.withTenantScope(access, async (c) => {
+            const changed = await c.query(
+              `UPDATE chatbots SET archived_at=CASE WHEN $2 THEN now() END,
+              is_active=false,allow_workflow_rag=false,updated_at=now()
+              WHERE tenant_id=app_tenant_id() AND id=$1 AND (archived_at IS NULL)=$2
+              RETURNING id,archived_at,is_active`,
+              [bot[2], archive]
+            );
+            if (!changed.rows.length) return json({ error: 'ASSISTANT_STATE_CONFLICT' }, 409);
+            await c.query(
+              "INSERT INTO audit_logs(tenant_id,actor_user_id,action,target_type,target_id) VALUES(app_tenant_id(),app_user_id(),$1,'chatbot',$2)",
+              [archive ? 'agent.archived' : 'agent.restored', bot[2]]
+            );
+            return json(changed.rows[0]);
+          });
+        }
+        const parsed = assistantPatch.safeParse(body);
+        if (!parsed.success) return json({ error: 'INVALID_CHATBOT_SETTINGS' }, 400);
+        const v = parsed.data;
         if (
-          (v.name !== undefined &&
-            (typeof v.name !== 'string' || !v.name.trim() || v.name.trim().length > 120)) ||
-          (v.welcomeMessage !== undefined &&
-            (typeof v.welcomeMessage !== 'string' ||
-              !v.welcomeMessage.trim() ||
-              v.welcomeMessage.trim().length > 500)) ||
-          (v.language !== undefined &&
-            (typeof v.language !== 'string' ||
-              v.language.length > 32 ||
-              !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(v.language)))
-        )
-          return json({ error: 'INVALID_CHATBOT_SETTINGS' }, 400);
-        if (
-          (v.workspaceMemoryEnabled !== undefined || v.personalMemoryEnabled !== undefined) &&
-          !principal.isSuperAdmin &&
-          principal.memberships.get(tenantId) !== 'client_owner'
-        )
-          return json({ error: 'FORBIDDEN' }, 403);
-        if (
-          v.autoMemoryCaptureEnabled !== undefined &&
-          !principal.isSuperAdmin &&
-          principal.memberships.get(tenantId) !== 'client_owner'
+          !owner &&
+          (v.instructions !== undefined ||
+            v.chatProviderCredentialId !== undefined ||
+            v.workspaceMemoryEnabled !== undefined ||
+            v.personalMemoryEnabled !== undefined ||
+            v.autoMemoryCaptureEnabled !== undefined ||
+            v.allowedDomains !== undefined ||
+            v.isActive !== undefined)
         )
           return json({ error: 'FORBIDDEN' }, 403);
-        if (
-          (v.workspaceMemoryEnabled !== undefined &&
-            typeof v.workspaceMemoryEnabled !== 'boolean') ||
-          (v.personalMemoryEnabled !== undefined && typeof v.personalMemoryEnabled !== 'boolean') ||
-          (v.autoMemoryCaptureEnabled !== undefined &&
-            typeof v.autoMemoryCaptureEnabled !== 'boolean')
-        )
-          return json({ error: 'INVALID_INPUT' }, 400);
-        if (
-          v.responseStyle !== undefined &&
-          !['professional', 'concise', 'friendly', 'technical'].includes(v.responseStyle)
-        )
-          return json({ error: 'INVALID_RESPONSE_STYLE' }, 400);
-        if (
-          v.instructions !== undefined &&
-          !principal.isSuperAdmin &&
-          principal.memberships.get(tenantId) !== 'client_owner'
-        )
-          return json({ error: 'FORBIDDEN' }, 403);
-        if (
-          v.chatProviderCredentialId !== undefined &&
-          !principal.isSuperAdmin &&
-          principal.memberships.get(tenantId) !== 'client_owner'
-        )
-          return json({ error: 'FORBIDDEN' }, 403);
-        if (
-          v.chatProviderCredentialId !== undefined &&
-          v.chatProviderCredentialId !== null &&
-          (typeof v.chatProviderCredentialId !== 'string' ||
-            !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-              v.chatProviderCredentialId
-            ))
-        )
-          return json({ error: 'INVALID_CHAT_PROVIDER_CONFIGURATION' }, 400);
         if (
           v.allowedDomains !== undefined &&
           (!Array.isArray(v.allowedDomains) ||
@@ -2232,12 +2250,12 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
           )
             return null;
           return c.query(
-            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),allowed_domains=COALESCE($8::jsonb,allowed_domains),workspace_memory_enabled=COALESCE($9,workspace_memory_enabled),personal_memory_enabled=COALESCE($10,personal_memory_enabled),auto_memory_capture_enabled=COALESCE($11,auto_memory_capture_enabled),chat_provider_credential_id=CASE WHEN $13::boolean THEN $14::uuid ELSE chat_provider_credential_id END,updated_at=now() WHERE id=$12 AND tenant_id=app_tenant_id() RETURNING id,public_id,name,welcome_message,language,response_style,chat_provider_credential_id,is_active,allowed_domains,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled',
+            'UPDATE chatbots SET name=COALESCE($1,name),welcome_message=COALESCE($2,welcome_message),language=COALESCE($3,language),instructions=COALESCE($4,instructions),response_style=COALESCE($5,response_style),branding=COALESCE($6,branding),is_active=COALESCE($7,is_active),allowed_domains=COALESCE($8::jsonb,allowed_domains),workspace_memory_enabled=COALESCE($9,workspace_memory_enabled),personal_memory_enabled=COALESCE($10,personal_memory_enabled),auto_memory_capture_enabled=COALESCE($11,auto_memory_capture_enabled),chat_provider_credential_id=CASE WHEN $13::boolean THEN $14::uuid ELSE chat_provider_credential_id END,updated_at=now() WHERE id=$12 AND tenant_id=app_tenant_id() AND archived_at IS NULL RETURNING id,public_id,name,welcome_message,language,response_style,chat_provider_credential_id,is_active,allowed_domains,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled',
             [
               v.name?.trim() || null,
               v.welcomeMessage?.trim() || null,
               v.language?.trim() || null,
-              v.instructions?.trim() || null,
+              v.instructions?.trim() ?? null,
               v.responseStyle?.trim() || null,
               v.branding ?? null,
               v.isActive ?? null,
@@ -2256,10 +2274,32 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
         return updated.rows[0] ? json(updated.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
       }
       if (r.method === 'DELETE' && bot) {
-        await s.database.withTenantScope(access, (c) =>
-          c.query('DELETE FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id()', [bot[2]])
-        );
-        return json({ ok: true }, 204);
+        if (!owner) return json({ error: 'FORBIDDEN' }, 403);
+        return await s.database.withTenantScope(access, async (c) => {
+          const id = bot[2];
+          // Lock the parent before checking references. A concurrent child insert
+          // must not turn restricted sources into shared ones via ON DELETE SET NULL.
+          const target = await c.query(
+            'SELECT id FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id() FOR UPDATE',
+            [id]
+          );
+          if (!target.rows.length) return json({ error: 'NOT_FOUND' }, 404);
+          const linked = await c.query(
+            `SELECT 1 WHERE EXISTS (
+              SELECT 1 FROM knowledge_sources WHERE tenant_id=app_tenant_id() AND chatbot_id=$1
+            ) OR EXISTS (
+              SELECT 1 FROM conversations WHERE tenant_id=app_tenant_id() AND chatbot_id=$1
+            )`,
+            [id]
+          );
+          if (linked.rows.length) return json({ error: 'ASSISTANT_IN_USE' }, 409);
+          await c.query(
+            "INSERT INTO audit_logs(tenant_id,actor_user_id,action,target_type,target_id) VALUES(app_tenant_id(),app_user_id(),'agent.deleted','chatbot',$1)",
+            [id]
+          );
+          await c.query('DELETE FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id()', [id]);
+          return json(null, 204);
+        });
       }
     } catch {
       return json({ error: 'FORBIDDEN' }, 403);

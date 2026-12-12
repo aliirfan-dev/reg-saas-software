@@ -13,16 +13,19 @@ type Bot = {
 type Result = {
   status: 'answered' | 'no_context';
   answer: string | null;
+  memorySources?: { id: string; title: string; scope: 'workspace' | 'user' }[];
   sources: { documentId: string; chunkId: string; filename: string; distance: number }[];
 };
 export default function Playground({
   tenantId,
   bots,
-  preferredBot
+  preferredBot,
+  sources
 }: {
   tenantId: string;
   bots: Bot[];
   preferredBot?: string;
+  sources: { id: string; chatbot_id: string | null; name: string; document_count: string }[] | null;
 }) {
   const [bot, setBot] = useState(
       preferredBot
@@ -30,6 +33,9 @@ export default function Playground({
         : (bots.find((b) => b.is_active)?.id ?? '')
     ),
     [question, setQuestion] = useState(''),
+    [sourceId, setSourceId] = useState(''),
+    [includeMemories, setIncludeMemories] = useState(true),
+    [maxChunks, setMaxChunks] = useState(8),
     [captureMemory, setCaptureMemory] = useState(false),
     [result, setResult] = useState<Result | null>(null),
     [message, setMessage] = useState(''),
@@ -78,6 +84,8 @@ export default function Playground({
   const audioBusy = !['idle', 'error'].includes(voiceState);
   const selectedBot = bots.find((item) => item.id === bot);
   const captureAllowed =
+    !sourceId &&
+    includeMemories &&
     selectedBot?.personal_memory_enabled === true &&
     selectedBot.auto_memory_capture_enabled === true;
   async function ask(e: React.FormEvent) {
@@ -93,11 +101,38 @@ export default function Playground({
       const r = await tenantFetch(`/api/tenants/${tenantId}/chatbots/${bot}/playground`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ question, capturePersonalMemory: captureMemory }),
+        body: JSON.stringify({
+          question,
+          capturePersonalMemory: captureAllowed && captureMemory,
+          retrieval: {
+            sourceId: sourceId || undefined,
+            maxChunks,
+            includeMemories: includeMemories && !sourceId
+          }
+        }),
         signal: pending.signal
       });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.error ?? 'Playground request failed');
+      if (!r.ok) {
+        const reasons: Record<string, string> = {
+          SOURCE_UNAVAILABLE:
+            'That source is no longer available to this assistant. Refresh and select another source.',
+          EMBEDDING_PROVIDER_UNCONFIGURED:
+            'Configure an embedding model in AI providers before testing retrieval.',
+          CHAT_PROVIDER_UNCONFIGURED:
+            'Configure a chat model in AI providers before testing answers.',
+          USAGE_QUOTA_EXCEEDED:
+            'The workspace has reached its usage limit. Check Billing before retrying.',
+          RATE_LIMITED: 'Too many requests. Wait a minute before trying again.',
+          PROVIDER_RATE_LIMITED:
+            'The provider is rate limiting requests. Check provider usage before trying again.'
+        };
+        throw new Error(
+          Object.hasOwn(reasons, data.error)
+            ? reasons[data.error]
+            : 'Playground request failed. Check assistant diagnostics and try again.'
+        );
+      }
       if (request.current !== pending) return;
       setResult(data);
       if (
@@ -129,6 +164,9 @@ export default function Playground({
             onChange={(e) => {
               setBot(e.target.value);
               setQuestion('');
+              setSourceId('');
+              setIncludeMemories(true);
+              setMaxChunks(8);
               setCaptureMemory(false);
               setResult(null);
               setMessage('');
@@ -156,6 +194,70 @@ export default function Playground({
             placeholder="Ask a question grounded in your indexed documents"
           />
         </label>
+        <details>
+          <summary>Retrieval settings</summary>
+          <fieldset className="stack" disabled={busy || audioBusy || !bot}>
+            <legend>Test context</legend>
+            <label>
+              Knowledge source
+              <select
+                name="sourceId"
+                value={sourceId}
+                onChange={(e) => {
+                  setSourceId(e.target.value);
+                  setCaptureMemory(false);
+                  setResult(null);
+                  setMessage('');
+                }}
+              >
+                <option value="">All accessible sources</option>
+                {sources
+                  ?.filter((s) => !s.chatbot_id || s.chatbot_id === bot)
+                  .map((s) => (
+                    <option value={s.id} key={s.id}>
+                      {s.name} · {s.document_count} documents
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {sources === null && (
+              <p role="alert">Source selection is unavailable. Refresh to try again.</p>
+            )}
+            <label>
+              Maximum retrieved passages
+              <select
+                name="maxChunks"
+                value={maxChunks}
+                onChange={(e) => {
+                  setMaxChunks(Number(e.target.value));
+                  setResult(null);
+                  setMessage('');
+                }}
+              >
+                {Array.from({ length: 8 }, (_, i) => (
+                  <option value={i + 1} key={i}>
+                    {i + 1}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                disabled={!!sourceId}
+                checked={!sourceId && includeMemories}
+                onChange={(e) => {
+                  setIncludeMemories(e.target.checked);
+                  setCaptureMemory(false);
+                  setResult(null);
+                  setMessage('');
+                }}
+              />{' '}
+              Use memories enabled for this assistant
+            </label>
+            {sourceId && <small>Single-source tests exclude memory retrieval and capture.</small>}
+          </fieldset>
+        </details>
         <label className="memory-consent">
           <input
             type="checkbox"
@@ -238,6 +340,14 @@ export default function Playground({
           {message}
         </p>
       )}
+      {result && (
+        <details className="panel">
+          <summary>Structured response</summary>
+          <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {JSON.stringify(result, null, 2)}
+          </pre>
+        </details>
+      )}
       {result?.status === 'answered' && (
         <section className="panel">
           <h2>Answer</h2>
@@ -252,6 +362,15 @@ export default function Playground({
             </button>
           )}
           <h3>Retrieved sources</h3>
+          {result.memorySources?.length ? (
+            <ul>
+              {result.memorySources.map((m) => (
+                <li key={m.id}>
+                  {m.scope === 'user' ? 'Personal' : 'Workspace'} memory · {m.title}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <div className="table">
             {result.sources.map((source) => (
               <div key={source.chunkId}>

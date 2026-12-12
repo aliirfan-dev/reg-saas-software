@@ -66,7 +66,32 @@ def proxy(stack, ctx, target):
                        ("connection", "x-forwarded-for", "forwarded", "transfer-encoding")}
             upstream = http.client.HTTPConnection("127.0.0.1", target, timeout=15)
             try:
-                data = self.rfile.read(int(self.headers.get("content-length", 0)))
+                # Next forwards streamed POSTs with chunk framing. Decode the wire body
+                # before handing it to HTTPConnection, which supplies Content-Length.
+                self.connection.settimeout(15)
+                encoding = self.headers.get("transfer-encoding", "").lower()
+                if encoding:
+                    if encoding != "chunked" or "content-length" in self.headers:
+                        return self.send_error(400)
+                    data = bytearray()
+                    while True:
+                        line = self.rfile.readline(1024)
+                        if not line.endswith(b"\r\n"):
+                            return self.send_error(400)
+                        try:
+                            size = int(line.split(b";", 1)[0].strip(), 16)
+                        except ValueError:
+                            return self.send_error(400)
+                        if size < 0 or size + len(data) > 12 * 1024 * 1024:
+                            return self.send_error(413)
+                        data.extend(self.rfile.read(size))
+                        if self.rfile.read(2) != b"\r\n":
+                            return self.send_error(400)
+                        if not size:
+                            break
+                    data = bytes(data)
+                else:
+                    data = self.rfile.read(int(self.headers.get("content-length", 0)))
                 upstream.request(self.command, self.path, body=data or None, headers=headers)
                 res = upstream.getresponse()
                 self.send_response(res.status)

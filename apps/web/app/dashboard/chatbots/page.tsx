@@ -17,6 +17,7 @@ type Bot = {
   personal_memory_enabled: boolean;
   auto_memory_capture_enabled: boolean;
   is_active: boolean;
+  archived_at: string | null;
 };
 type ChatProviderOption = { id: string; kind: string; provider: string; model: string };
 export default async function Chatbots() {

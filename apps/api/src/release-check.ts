@@ -78,6 +78,7 @@ export function checkRelease(web: Env, api: Env, worker: Env, migration: Env) {
     'S3_FORCE_PATH_STYLE',
     ...(mode === 'static' ? ['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] : []),
     'CREDENTIAL_ENCRYPTION_KEY',
+    'PROVIDER_PRICING_USD_MICROS_PER_MILLION',
     'PROVIDER_ALLOWED_BASE_URLS'
   ])
     if (api[field] !== worker[field]) invalid('worker mismatch ' + field);

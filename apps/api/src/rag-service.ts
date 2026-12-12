@@ -41,6 +41,13 @@ type Question = {
   chatbotId: string;
   question: string;
   capturePersonalMemory?: boolean;
+  agentRunId?: string;
+  agentRevision?: string;
+  retrieval?: {
+    sourceId?: string | undefined;
+    maxChunks?: number | undefined;
+    includeMemories?: boolean | undefined;
+  };
 };
 
 export type RagResponse =
@@ -59,6 +66,8 @@ export class RagService {
   ) {}
 
   async answer(input: Question): Promise<RagResponse> {
+    const sourceId = input.retrieval?.sourceId;
+    const useMemory = !sourceId && input.retrieval?.includeMemories !== false;
     const {
       instructions,
       chat,
@@ -75,10 +84,29 @@ export class RagService {
         personal_memory_enabled: boolean;
         auto_memory_capture_enabled: boolean;
       }>(
-        'SELECT instructions,response_style,chat_provider_credential_id,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled FROM chatbots WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active=true',
-        [input.chatbotId]
+        `SELECT instructions,response_style,chat_provider_credential_id,workspace_memory_enabled,personal_memory_enabled,auto_memory_capture_enabled
+         FROM chatbots b WHERE id=$1 AND tenant_id=app_tenant_id() AND is_active=true
+         AND ($2::uuid IS NULL OR (allow_workflow_rag AND
+           (SELECT max(revision) FROM agent_revisions WHERE tenant_id=b.tenant_id AND chatbot_id=b.id)=$3::bigint AND EXISTS (
+             SELECT 1 FROM agent_runs r JOIN agent_workflow_versions v ON
+              (v.tenant_id,v.workflow_id,v.revision)=(r.tenant_id,r.workflow_id,r.revision)
+             WHERE r.id=$2 AND r.tenant_id=b.tenant_id AND r.actor_id=app_user_id()
+             AND r.state='calling' AND r.deadline>now() AND v.steps->r.step->>'bot'=b.id::text
+             AND (NOT b.workflow_approval_required OR (r.approved_step=r.step AND r.approved_revision=$3))
+           )))`,
+        [input.chatbotId, input.agentRunId ?? null, input.agentRevision ?? null]
       );
       if (!bot.rows[0]) throw new RagServiceError('CHATBOT_UNAVAILABLE');
+      if (
+        sourceId &&
+        !(
+          await client.query(
+            'SELECT 1 FROM knowledge_sources WHERE tenant_id=app_tenant_id() AND id=$1 AND (chatbot_id=$2 OR chatbot_id IS NULL)',
+            [sourceId, input.chatbotId]
+          )
+        ).rows.length
+      )
+        throw new RagServiceError('SOURCE_UNAVAILABLE');
 
       const chat = await this.credential(
         client,
@@ -93,8 +121,10 @@ export class RagService {
         instructions: withResponseStyle(bot.rows[0].instructions, bot.rows[0].response_style),
         chat,
         embedding,
-        workspaceMemoryEnabled: bot.rows[0].workspace_memory_enabled,
-        personalMemoryEnabled: bot.rows[0].personal_memory_enabled,
+        workspaceMemoryEnabled: useMemory && bot.rows[0].workspace_memory_enabled,
+        // Workflow results can be inspected by other workspace owners.
+        personalMemoryEnabled:
+          useMemory && !input.agentRunId && bot.rows[0].personal_memory_enabled,
         autoMemoryCaptureEnabled: bot.rows[0].auto_memory_capture_enabled
       };
     });
@@ -103,7 +133,12 @@ export class RagService {
       queryVector = await meteredProviderCall(
         this.db,
         input,
-        { ...embedding, kind: 'embedding', chatbotId: input.chatbotId },
+        {
+          ...embedding,
+          kind: 'embedding',
+          chatbotId: input.chatbotId,
+          ...(input.agentRunId ? { agentRunId: input.agentRunId } : {})
+        },
         Buffer.byteLength(input.question),
         () =>
           this.providers.resolve(embedding).embed({
@@ -131,20 +166,24 @@ export class RagService {
       embedding.provider === 'gemini' && embedding.model === 'gemini-embedding-001' ? 0.4 : 1;
     const chunks = await this.db.withTenantScope(input, (client) =>
       client.query<RetrievedChunk>(
-        "SELECT dc.id AS chunk_id,d.id AS document_id,dc.content,d.filename,(e.embedding <=> $2::vector) AS distance FROM embeddings e JOIN document_chunks dc ON dc.id=e.chunk_id AND dc.tenant_id=e.tenant_id JOIN documents d ON d.id=dc.document_id AND d.tenant_id=dc.tenant_id JOIN knowledge_sources ks ON ks.id=d.knowledge_source_id AND ks.tenant_id=d.tenant_id WHERE e.tenant_id=app_tenant_id() AND d.tenant_id=app_tenant_id() AND (ks.chatbot_id=$1 OR ks.chatbot_id IS NULL) AND d.status='indexed' AND d.deleted_at IS NULL AND e.model=$3 AND e.dimensions=$4 AND e.provider=$5 AND CASE WHEN vector_dims(e.embedding)=$4 THEN (e.embedding <=> $2::vector) < $6 ELSE false END ORDER BY e.embedding <=> $2::vector LIMIT 8",
+        "SELECT dc.id AS chunk_id,d.id AS document_id,dc.content,d.filename,(e.embedding <=> $2::vector) AS distance FROM embeddings e JOIN document_chunks dc ON dc.id=e.chunk_id AND dc.tenant_id=e.tenant_id JOIN documents d ON d.id=dc.document_id AND d.tenant_id=dc.tenant_id JOIN knowledge_sources ks ON ks.id=d.knowledge_source_id AND ks.tenant_id=d.tenant_id WHERE e.tenant_id=app_tenant_id() AND d.tenant_id=app_tenant_id() AND (ks.chatbot_id=$1 OR ks.chatbot_id IS NULL) AND ($7::uuid IS NULL OR ks.id=$7) AND d.status='indexed' AND d.deleted_at IS NULL AND e.model=$3 AND e.dimensions=$4 AND e.provider=$5 AND CASE WHEN vector_dims(e.embedding)=$4 THEN (e.embedding <=> $2::vector) < $6 ELSE false END ORDER BY e.embedding <=> $2::vector LIMIT $8",
         [
           input.chatbotId,
           `[${vector.join(',')}]`,
           embedding.model,
           vector.length,
           embedding.provider,
-          maxDistance
+          maxDistance,
+          sourceId ?? null,
+          input.retrieval?.maxChunks ?? 8
         ]
       )
     );
-    const memories = await this.db.withTenantScope(input, (client) =>
-      client.query<RetrievedMemory>(
-        `SELECT id,title,content,memory_scope AS scope,
+    const memories = !useMemory
+      ? { rows: [] }
+      : await this.db.withTenantScope(input, (client) =>
+          client.query<RetrievedMemory>(
+            `SELECT id,title,content,memory_scope AS scope,
                 CASE WHEN embedding IS NOT NULL AND embedding_provider=$5 AND embedding_model=$6
                           AND embedding_dimensions=$7 AND vector_dims(embedding)=$7
                      THEN embedding <=> $8::vector ELSE NULL END AS distance
@@ -164,19 +203,21 @@ export class RagService {
                         THEN embedding <=> $8::vector ELSE NULL END ASC NULLS LAST,
                    updated_at DESC
           LIMIT 5`,
-        [
-          input.chatbotId,
-          workspaceMemoryEnabled,
-          personalMemoryEnabled,
-          memorySearchQuery(input.question),
-          embedding.provider,
-          embedding.model,
-          vector.length,
-          `[${vector.join(',')}]`,
-          embedding.provider === 'gemini' && embedding.model === 'gemini-embedding-001' ? 0.4 : 0.45
-        ]
-      )
-    );
+            [
+              input.chatbotId,
+              workspaceMemoryEnabled,
+              personalMemoryEnabled,
+              memorySearchQuery(input.question),
+              embedding.provider,
+              embedding.model,
+              vector.length,
+              `[${vector.join(',')}]`,
+              embedding.provider === 'gemini' && embedding.model === 'gemini-embedding-001'
+                ? 0.4
+                : 0.45
+            ]
+          )
+        );
     if (!chunks.rows.length && !memories.rows.length) {
       if (this.shouldCapture(input, personalMemoryEnabled, autoMemoryCaptureEnabled))
         await this.capturePersonalMemories(input, chat, embedding);
@@ -202,7 +243,12 @@ export class RagService {
       completion = await meteredProviderCall(
         this.db,
         input,
-        { ...chat, kind: 'chat', chatbotId: input.chatbotId },
+        {
+          ...chat,
+          kind: 'chat',
+          chatbotId: input.chatbotId,
+          ...(input.agentRunId ? { agentRunId: input.agentRunId } : {})
+        },
         promptBytes,
         (maxOutputTokens) =>
           this.providers.resolve(chat).answer({
@@ -298,7 +344,12 @@ export class RagService {
       const extracted = await meteredProviderCall(
         this.db,
         input,
-        { ...chat, kind: 'chat', chatbotId: input.chatbotId },
+        {
+          ...chat,
+          kind: 'chat',
+          chatbotId: input.chatbotId,
+          ...(input.agentRunId ? { agentRunId: input.agentRunId } : {})
+        },
         Buffer.byteLength(input.question),
         (maxOutputTokens) =>
           this.providers.resolve(chat).answer({
@@ -316,7 +367,12 @@ export class RagService {
       const embedded = await meteredProviderCall(
         this.db,
         input,
-        { ...embedding, kind: 'embedding', chatbotId: input.chatbotId },
+        {
+          ...embedding,
+          kind: 'embedding',
+          chatbotId: input.chatbotId,
+          ...(input.agentRunId ? { agentRunId: input.agentRunId } : {})
+        },
         facts.reduce((sum, fact) => sum + Buffer.byteLength(`${fact.title}\n${fact.content}`), 0),
         () =>
           this.providers.resolve(embedding).embed({
@@ -374,6 +430,7 @@ export class RagServiceError extends Error {
   constructor(
     public readonly code:
       | 'CHATBOT_UNAVAILABLE'
+      | 'SOURCE_UNAVAILABLE'
       | 'CHAT_PROVIDER_UNCONFIGURED'
       | 'EMBEDDING_PROVIDER_UNCONFIGURED'
       | 'EMBEDDING_PROVIDER_FAILED'

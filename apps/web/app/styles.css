@@ -664,6 +664,27 @@ h3 {
 .workflow-summary {
   margin-block: 0.8rem;
 }
+.workflow-summary .analytics-grid {
+  gap: 0.4rem 1rem;
+  border-block: 1px solid var(--line);
+  padding-block: 0.8rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+.workflow-summary .analytics-grid p {
+  margin: 0;
+}
+.workflow-summary blockquote {
+  border-inline-start: 2px solid currentColor;
+  margin: 0.6rem 0;
+  padding-inline-start: 0.85rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.workflow-summary > div:has(blockquote) {
+  margin-block-end: 0.8rem;
+}
 .workflow-summary h3,
 .workflow-summary p {
   overflow-wrap: anywhere;

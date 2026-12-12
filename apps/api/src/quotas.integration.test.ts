@@ -203,6 +203,92 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
     }
   });
 
+  it('limits playground retrieval to eligible documents and excludes memory for single-source tests', async () => {
+    const f = await fixture({}, true),
+      foreign = await fixture({}, true);
+    const source = async (test: typeof f) =>
+      (
+        await db.withTenantScope(test.scope, (c) =>
+          c.query('SELECT id FROM knowledge_sources WHERE chatbot_id=$1', [test.botId])
+        )
+      ).rows[0]!.id;
+    const sourceId = await source(f);
+    const otherSource = await db.withTenantScope(f.scope, async (c) => {
+      await c.query('UPDATE chatbots SET personal_memory_enabled=true WHERE id=$1', [f.botId]);
+      await c.query(
+        "INSERT INTO agent_memories(tenant_id,memory_scope,owner_user_id,title,content,expires_at,consented_by,created_by) VALUES(app_tenant_id(),'user',app_user_id(),'test','private context',now()+interval '1 day',app_user_id(),app_user_id())"
+      );
+      await c.query(
+        `WITH extra AS (INSERT INTO document_chunks(tenant_id,document_id,chunk_index,content)
+        SELECT app_tenant_id(),id,1,'extra passage' FROM documents WHERE knowledge_source_id=$1 RETURNING id)
+        INSERT INTO embeddings(tenant_id,chunk_id,provider,model,dimensions,embedding)
+        SELECT app_tenant_id(),id,'openai','embed',2,'[0.95,0.05]'::vector FROM extra`,
+        [sourceId]
+      );
+      return (
+        await c.query(`WITH peer AS (INSERT INTO chatbots(tenant_id,name) VALUES(app_tenant_id(),'Other bot') RETURNING id)
+        INSERT INTO knowledge_sources(tenant_id,chatbot_id,name) SELECT app_tenant_id(),id,'restricted' FROM peer RETURNING id`)
+      ).rows[0]!.id;
+    });
+    const ask = (retrieval: unknown, capturePersonalMemory = false) =>
+      f.post('chatbots/' + f.botId + '/playground', {
+        question: 'test',
+        retrieval,
+        capturePersonalMemory
+      });
+    for (const retrieval of [
+      { maxChunks: 0 },
+      { maxChunks: 9 },
+      { maxChunks: 1.5 },
+      { sourceId: 'bad' },
+      { tenantId: foreign.scope.tenantId }
+    ])
+      expect((await ask(retrieval)).status).toBe(400);
+    expect((await ask({ sourceId }, true)).status).toBe(400);
+    for (const id of [otherSource, await source(foreign)])
+      expect((await ask({ sourceId: id })).status).toBe(404);
+    expect(f.providerHttp).not.toHaveBeenCalled();
+    const result = await (await ask({ sourceId, maxChunks: 1 })).json();
+    expect(result).toMatchObject({
+      status: 'answered',
+      memorySources: [],
+      sources: [{ filename: 'test.txt' }]
+    });
+    expect(String(f.providerHttp.mock.calls[1]?.[1]?.body)).not.toContain('private context');
+    const normal = await (await f.ask('test')).json();
+    expect(normal.sources).toHaveLength(2);
+    expect(normal.memorySources).toMatchObject([{ scope: 'user', title: 'test' }]);
+    expect((await (await ask({ includeMemories: false })).json()).memorySources).toEqual([]);
+  });
+  it('only creates assistant copies using active chat credentials in the same workspace', async () => {
+    const f = await fixture({}),
+      other = await fixture({});
+    const id = async (test: typeof f, kind: string) =>
+      (
+        await db.withTenantScope(test.scope, (c) =>
+          c.query('SELECT id FROM provider_credentials WHERE kind=$1', [kind])
+        )
+      ).rows[0]!.id;
+    const copy = (chatProviderCredentialId: string) =>
+      f.post('chatbots', {
+        name: 'Copy',
+        responseStyle: 'technical',
+        instructions: 'Use the documentation',
+        chatProviderCredentialId
+      });
+    expect((await copy(await id(other, 'chat'))).status).toBe(422);
+    expect((await copy(await id(f, 'embedding'))).status).toBe(422);
+    const chat = await id(f, 'chat');
+    const response = await copy(chat);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({
+      chat_provider_credential_id: chat,
+      is_active: false,
+      allowed_domains: [],
+      workspace_memory_enabled: false,
+      response_style: 'technical'
+    });
+  });
   it('uses only the chat provider credential selected by this chatbot', async () => {
     const f = await fixture({}, true);
     const selectedProviderId = randomUUID();

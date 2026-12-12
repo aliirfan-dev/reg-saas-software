@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { modelPricing } from './model-pricing.js';
 import { serviceSettings, proxyPeers } from '../../../packages/shared/src/release.js';
 import { z } from 'zod';
 
@@ -74,6 +75,7 @@ const Schema = z
 export type ApiConfig = z.infer<typeof Schema>;
 export function loadConfig(env = process.env): ApiConfig {
   const result = Schema.safeParse(env);
+  modelPricing(env.PROVIDER_PRICING_USD_MICROS_PER_MILLION);
   if (!result.success)
     throw new Error(
       'Invalid configuration: ' +

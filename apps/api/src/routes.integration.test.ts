@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDatabase, type Database } from '@rag/database';
-import { hashPassword, hashToken } from '@rag/security';
+import { hashPassword, hashToken, encryptCredential } from '@rag/security';
+import { randomBytes } from 'node:crypto';
+import { ProviderRegistry } from '@rag/rag';
 import { consumeEvent, deliverOne } from './event-delivery.js';
 import { workflows } from './workflows.js';
 import { tickTenant } from './workflow-runtime.js';
@@ -641,6 +643,189 @@ live('HTTP security integration', () => {
     expect((await Promise.all([consume(), consume()])).sort()).toEqual(['applied', 'duplicate']);
     expect(apply).toHaveBeenCalledTimes(2);
   });
+  it('binds assistant approval to a revision and meters only authorized calls for that run', async () => {
+    const auth = new AuthenticationService(db);
+    const session = await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Review owner'
+    );
+    const principal = (await auth.principal(session!.token))!;
+    const tenantId = [...principal.memberships.keys()][0]!;
+    const scope = { tenantId, userId: principal.userId },
+      bot = crypto.randomUUID();
+    const headers = {
+      cookie: 'session=' + session!.token + '; csrf=review',
+      'x-csrf-token': 'review',
+      'x-forwarded-for': tenantId
+    };
+    const path = '/v1/tenants/' + tenantId + '/chatbots';
+    const patch = (body: unknown, id = bot) =>
+      handler(request(path + '/' + id, { method: 'PATCH', headers, body: JSON.stringify(body) }));
+    for (const value of [
+      { name: ['bad'] },
+      { name: 'x'.repeat(121) },
+      { name: 'bad', responseStyle: 'override' },
+      { name: 'bad', language: 'en?' }
+    ]) {
+      expect(
+        (await handler(request(path, { method: 'POST', headers, body: JSON.stringify(value) })))
+          .status
+      ).toBe(400);
+    }
+    vi.stubEnv('CREDENTIAL_ENCRYPTION_KEY', randomBytes(32).toString('base64'));
+    vi.stubEnv(
+      'PROVIDER_PRICING_USD_MICROS_PER_MILLION',
+      JSON.stringify([
+        { kind: 'chat', provider: 'openai', model: 'chat', input: 1000000, output: 3000000 },
+        { kind: 'embedding', provider: 'openai', model: 'embed', input: 1000000, output: 0 }
+      ])
+    );
+    try {
+      await db.withTenantScope(scope, async (c) => {
+        await c.query(
+          "INSERT INTO chatbots(id,tenant_id,name,is_active) VALUES($1,app_tenant_id(),'Review specialist',true)",
+          [bot]
+        );
+        await c.query(
+          "INSERT INTO provider_credentials(tenant_id,kind,provider,model,encrypted_secret,encryption_key_id) VALUES (app_tenant_id(),'embedding','openai','embed',$1,'test'),(app_tenant_id(),'chat','openai','chat',$1,'test')",
+          [encryptCredential(crypto.randomUUID())]
+        );
+        await c.query(
+          `WITH src AS (INSERT INTO knowledge_sources(tenant_id,chatbot_id,name) VALUES(app_tenant_id(),$1,'test') RETURNING id),
+          doc AS (INSERT INTO documents(tenant_id,knowledge_source_id,filename,storage_key,mime_type,byte_size,status) SELECT app_tenant_id(),id,'test.txt',id::text,'text/plain',4,'indexed' FROM src RETURNING id),
+          chunk AS (INSERT INTO document_chunks(tenant_id,document_id,chunk_index,content) SELECT app_tenant_id(),id,0,'test' FROM doc RETURNING id)
+          INSERT INTO embeddings(tenant_id,chunk_id,provider,model,dimensions,embedding) SELECT app_tenant_id(),id,'openai','embed',2,'[1,0]'::vector FROM chunk`,
+          [bot]
+        );
+      });
+      const http = vi.fn<typeof fetch>(async (url) =>
+        String(url).endsWith('/embeddings')
+          ? Response.json({ data: [{ embedding: [1, 0] }], usage: { prompt_tokens: 3 } })
+          : Response.json({
+              choices: [{ message: { content: 'Fixture answer' } }],
+              usage: { prompt_tokens: 2, completion_tokens: 2 }
+            })
+      );
+      const rag = new RagService(db, new ProviderRegistry(http));
+      const tick = () => tickTenant(db, tenantId, rag);
+      const call = (op: string, body?: unknown) => workflows(db, scope, op, body);
+      const list = async () => (await call('list')).json();
+      const latest = async () => (await list()).runs[0];
+      const grant = () => call('access', { id: bot, allow: true, requireApproval: true });
+      expect((await grant()).status).toBe(200);
+      const flow = await (
+        await call('save', {
+          name: 'Review',
+          trigger: 'manual',
+          expected: 0,
+          steps: [{ kind: 'agent', bot, context: 'question' }, { kind: 'finish' }]
+        })
+      ).json();
+      const manage = (action: string) => call('manage', { id: flow.id, action });
+      expect((await manage('active')).status).toBe(200);
+      const queue = async () =>
+        (
+          await call('run', {
+            id: flow.id,
+            requestId: crypto.randomUUID(),
+            question: 'Review test'
+          })
+        ).json();
+      const { id } = await queue();
+      await tick();
+      const pending = await latest();
+      expect(pending).toMatchObject({
+        id,
+        state: 'approval',
+        step: 0,
+        pending_input: 'Review test',
+        provider_requests: 0,
+        approval_revision: '1'
+      });
+      const approve = (approvalRevision?: string, expectedStep = 0) =>
+        call('manage', { id, action: 'approve', expectedStep, approvalRevision });
+      expect((await approve()).status).toBe(409);
+      expect((await approve('1', 1)).status).toBe(409);
+      expect((await approve('1')).status).toBe(200);
+      expect((await patch({ instructions: 'Revised instructions' })).status).toBe(200);
+      await tick();
+      expect(await latest()).toMatchObject({ state: 'approval', approval_revision: '2' });
+      expect((await approve('1')).status).toBe(409);
+      expect(http).not.toHaveBeenCalled();
+      const responses = await Promise.all([approve('2'), approve('2')]);
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+      await tick();
+      await tick();
+      expect(await latest()).toMatchObject({
+        id,
+        state: 'done',
+        provider_requests: 2,
+        recorded_tokens: '7',
+        estimated_cost_micros: '11',
+        latency_samples: 2,
+        result: { answer: 'Fixture answer' }
+      });
+      expect(http).toHaveBeenCalledTimes(2);
+      await expect(
+        db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+          c.query(
+            "INSERT INTO usage_records(tenant_id,chatbot_id,agent_run_id,kind,outcome,provider,model) VALUES(app_tenant_id(),$1,$2,'chat','failed','fixture','chat')",
+            [publicBot, id]
+          )
+        )
+      ).rejects.toMatchObject({ code: '23503' });
+      const remove = (id: string) =>
+        handler(request(path + '/' + id, { method: 'DELETE', headers }));
+      expect((await remove(publicBot)).status).toBe(404);
+      expect((await remove(bot)).status).toBe(409);
+      expect(
+        (
+          await db.withTenantScope(scope, (c) =>
+            c.query('SELECT chatbot_id FROM knowledge_sources WHERE tenant_id=app_tenant_id()')
+          )
+        ).rows
+      ).toEqual([{ chatbot_id: bot }]);
+      const spare = crypto.randomUUID();
+      await db.withTenantScope(scope, (c) =>
+        c.query("INSERT INTO chatbots(tenant_id,id,name) VALUES(app_tenant_id(),$1,'Spare')", [
+          spare
+        ])
+      );
+      expect((await remove(spare)).status).toBe(204);
+      expect((await remove(spare)).status).toBe(404);
+      const next = await queue();
+      expect((await patch({ archived: true }, publicBot)).status).toBe(409);
+      expect((await patch({ archived: true, isActive: true })).status).toBe(400);
+      expect((await patch({ archived: true })).status).toBe(200);
+      expect((await patch({ archived: true })).status).toBe(409);
+      expect((await patch({ isActive: true })).status).toBe(404);
+      expect((await grant()).status).toBe(404);
+      expect((await list()).bots).toEqual([]);
+      await tick();
+      expect(await latest()).toMatchObject({
+        id: next.id,
+        state: 'failed',
+        error: 'AGENT_ACCESS_REVOKED',
+        provider_requests: 0
+      });
+      expect(http).toHaveBeenCalledTimes(2);
+      expect((await patch({ archived: false })).status).toBe(200);
+      expect((await list()).bots[0]).toMatchObject({
+        id: bot,
+        is_active: false,
+        allow_workflow_rag: false
+      });
+      expect((await grant()).status).toBe(404);
+      expect((await patch({ isActive: true })).status).toBe(200);
+      expect((await grant()).status).toBe(200);
+      expect((await manage('archived')).status).toBe(200);
+      expect((await manage('restore')).status).toBe(200);
+      expect((await list()).flows[0].state).toBe('paused');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 30000);
   it('executes a versioned specialist chain with explicit permission, approval, branch and recovery', async () => {
     const auth = new AuthenticationService(db);
     const session = await auth.register(
@@ -691,8 +876,17 @@ live('HTTP security integration', () => {
     const ids = await Promise.all(runs.map((r) => r.json()));
     expect(ids[0].id).toBe(ids[1].id);
     const runId = ids[0].id;
+    await db.withTenantScope(scope, (c) =>
+      c.query(
+        `INSERT INTO usage_records(tenant_id,chatbot_id,agent_run_id,kind,outcome,provider,model,input_tokens,output_tokens,estimated_cost_micros,duration_ms)
+         VALUES(app_tenant_id(),$1,$2,'embedding','succeeded','fixture','embed',4,0,100,40),
+               (app_tenant_id(),$1,$2,'chat','succeeded','fixture','chat',6,3,300,160),
+               (app_tenant_id(),$1,$2,'chat','failed','fixture','chat',0,0,0,80)`,
+        [bots[0], runId]
+      )
+    );
     const rag = {
-      answer: vi.fn(async (q: { question: string }) => ({
+      answer: vi.fn(async (q: { question: string; agentRunId?: string }) => ({
         status: 'answered' as const,
         answer: q.question.includes('review') ? 'Fixture answer' : 'Other fixture answer',
         sources: [],
@@ -711,6 +905,18 @@ live('HTTP security integration', () => {
     await tick();
     expect((await state(runId))?.state).toBe('approval');
     expect(rag.answer.mock.calls).toHaveLength(1);
+    expect(rag.answer.mock.calls[0]?.[0].agentRunId).toBe(runId);
+    const runMetrics = (
+      await call('list', undefined).then((response) => response.json())
+    ).runs.find((run: { id: string }) => run.id === runId);
+    expect(runMetrics).toMatchObject({
+      provider_requests: 3,
+      recorded_tokens: '13',
+      estimated_cost_micros: '400',
+      latency_samples: 3,
+      provider_failures: 1
+    });
+    expect(runMetrics.average_latency_ms).toBeCloseTo(280 / 3, 3);
     expect(
       (
         await workflows(db, { tenantId: other, userId: owner }, 'manage', {

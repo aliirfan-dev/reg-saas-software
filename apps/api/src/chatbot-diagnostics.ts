@@ -3,7 +3,7 @@ import { getEntitlement } from './billing/entitlements.js';
 export async function chatbotDiagnostics(c: ScopedClient, botId: string) {
   const bot = (
     await c.query(
-      'SELECT id,name,is_active,allowed_domains FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1',
+      'SELECT id,name,is_active,allowed_domains,chat_provider_credential_id FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1',
       [botId]
     )
   ).rows[0];
@@ -44,7 +44,11 @@ export async function chatbotDiagnostics(c: ScopedClient, botId: string) {
   ).rows[0]!;
   const configs = (
     await c.query(
-      'SELECT DISTINCT ON(kind) kind,provider,model,validated_at FROM provider_credentials WHERE tenant_id=app_tenant_id() AND replaced_at IS NULL ORDER BY kind,created_at DESC'
+      `SELECT DISTINCT ON(kind) kind,provider,model,validated_at FROM provider_credentials
+       WHERE tenant_id=app_tenant_id() AND replaced_at IS NULL
+         AND (kind <> 'chat' OR $1::uuid IS NULL OR id=$1)
+       ORDER BY kind,created_at DESC`,
+      [bot.chat_provider_credential_id]
     )
   ).rows;
   const { subscription, allowed } = await getEntitlement(c);

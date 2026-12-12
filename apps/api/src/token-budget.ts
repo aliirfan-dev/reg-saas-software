@@ -1,5 +1,6 @@
 import { getEntitlement } from './billing/entitlements.js';
 import { ProviderError } from '@rag/rag';
+import { modelPricing } from './model-pricing.js';
 import { requestContext } from './operations.js';
 import type { Database, TenantScope } from '@rag/database';
 
@@ -14,6 +15,7 @@ type Meter = {
   model: string;
   chatbotId?: string;
   documentId?: string;
+  agentRunId?: string;
 };
 type Hold = { id: string | null; remaining: number; authorizedAt: string };
 export async function meteredProviderCall<T extends { inputTokens: number; outputTokens?: number }>(
@@ -23,6 +25,7 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
   inputAllowance: number,
   call: (maxOutput?: number) => Promise<T>
 ): Promise<T> {
+  const estimate = modelPricing(process.env.PROVIDER_PRICING_USD_MICROS_PER_MILLION);
   const signal = requestContext.getStore()?.signal;
   signal?.throwIfAborted();
   const hold = await db.withTenantScope(scope, async (c): Promise<Hold> => {
@@ -96,7 +99,7 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
     // Without a receipt a timeout may already have incurred a charge. Keep the hold.
     await db.withTenantScope(scope, (c) =>
       c.query(
-        "INSERT INTO usage_records(id,tenant_id,chatbot_id,document_id,kind,outcome,provider,model,failure_code,created_at,duration_ms) VALUES(COALESCE($6::uuid,gen_random_uuid()),app_tenant_id(),$1,$2,$3,'failed',$4,$5,$7,$8,$9)",
+        "INSERT INTO usage_records(id,tenant_id,chatbot_id,document_id,kind,outcome,provider,model,failure_code,created_at,duration_ms,agent_run_id) VALUES(COALESCE($6::uuid,gen_random_uuid()),app_tenant_id(),$1,$2,$3,'failed',$4,$5,$7,$8,$9,$10)",
         [
           meter.chatbotId ?? null,
           meter.documentId ?? null,
@@ -108,7 +111,8 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
             ? 'PROVIDER_RATE_LIMITED'
             : 'USAGE_UNCONFIRMED',
           hold.authorizedAt,
-          providerDurationMs
+          providerDurationMs,
+          meter.agentRunId ?? null
         ]
       )
     );
@@ -119,7 +123,7 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
       "SELECT pg_advisory_xact_lock(hashtext(app_tenant_id()::text || ':provider-budget'))"
     );
     await c.query(
-      "INSERT INTO usage_records(tenant_id,chatbot_id,document_id,kind,outcome,provider,model,input_tokens,output_tokens,created_at,duration_ms) VALUES(app_tenant_id(),$1,$2,$3,'succeeded',$4,$5,$6,$7,$8,$9)",
+      "INSERT INTO usage_records(tenant_id,chatbot_id,document_id,kind,outcome,provider,model,input_tokens,output_tokens,created_at,duration_ms,agent_run_id,estimated_cost_micros) VALUES(app_tenant_id(),$1,$2,$3,'succeeded',$4,$5,$6,$7,$8,$9,$10,$11)",
       [
         meter.chatbotId ?? null,
         meter.documentId ?? null,
@@ -129,7 +133,9 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
         result.inputTokens,
         result.outputTokens ?? 0,
         hold.authorizedAt,
-        providerDurationMs
+        providerDurationMs,
+        meter.agentRunId ?? null,
+        (estimate(meter, result.inputTokens, result.outputTokens ?? 0) ?? 0n).toString()
       ]
     );
     if (hold.id)

@@ -43,6 +43,21 @@ describe('production release gate', () => {
   it('validates four role manifests offline and rejects secret or target drift with field-only errors', () => {
     const { web, api, worker, migration } = manifests();
     expect(() => checkRelease(web, api, worker, migration)).not.toThrow();
+    const catalog = JSON.stringify([
+      { provider: 'openai', kind: 'chat', model: 'fixture', input: 1, output: 2 }
+    ]);
+    const pricedApi = { ...api, PROVIDER_PRICING_USD_MICROS_PER_MILLION: catalog };
+    expect(() => checkRelease(web, pricedApi, worker, migration)).toThrow(
+      'PROVIDER_PRICING_USD_MICROS_PER_MILLION'
+    );
+    expect(() =>
+      checkRelease(
+        web,
+        pricedApi,
+        { ...worker, PROVIDER_PRICING_USD_MICROS_PER_MILLION: catalog },
+        migration
+      )
+    ).not.toThrow();
     for (const name of [
       'DATABASE_URL',
       'QUEUE_URL',

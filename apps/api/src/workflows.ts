@@ -63,10 +63,28 @@ export async function workflows(db: Database, scope: TenantScope, op: string, bo
         'SELECT w.id,w.name,w.revision,w.state,w.trigger_kind,w.interval_minutes,v.steps FROM agent_workflows w JOIN agent_workflow_versions v ON (v.tenant_id,v.workflow_id,v.revision)=(w.tenant_id,w.id,w.revision) WHERE w.tenant_id=app_tenant_id() ORDER BY name LIMIT 100'
       );
       const bots = await c.query(
-        'SELECT id,name,is_active,allow_workflow_rag FROM chatbots WHERE tenant_id=app_tenant_id() ORDER BY name'
+        'SELECT id,name,is_active,allow_workflow_rag,workflow_approval_required FROM chatbots WHERE tenant_id=app_tenant_id() AND archived_at IS NULL ORDER BY name'
       );
       const runs = await c.query(
-        "SELECT r.id,w.name,r.state,r.step,r.error,r.result,r.created_at,(SELECT jsonb_agg(jsonb_build_object('step',s.step,'kind',s.kind,'detail',s.detail) ORDER BY step) FROM agent_run_steps s WHERE s.tenant_id=r.tenant_id AND s.run_id=r.id) AS history FROM agent_runs r JOIN agent_workflows w ON w.tenant_id=r.tenant_id AND w.id=r.workflow_id WHERE r.tenant_id=app_tenant_id() ORDER BY r.created_at DESC LIMIT 30"
+        `WITH recent AS (SELECT * FROM agent_runs WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id DESC LIMIT 30)
+          SELECT r.id,w.name,r.revision,r.state,r.step,r.error,r.result,r.created_at,r.approval_revision,
+                CASE WHEN r.state='approval' THEN r.input END AS pending_input,
+                v.steps->r.step AS current_step,
+                (SELECT jsonb_agg(jsonb_build_object('step',s.step,'kind',s.kind,'detail',s.detail) ORDER BY step)
+                   FROM agent_run_steps s WHERE s.tenant_id=r.tenant_id AND s.run_id=r.id) AS history,
+                count(u.id)::int AS provider_requests,
+                coalesce(sum(u.input_tokens::bigint+u.output_tokens),0)::text AS recorded_tokens,
+                coalesce(sum(u.estimated_cost_micros),0)::text AS estimated_cost_micros,
+                avg(u.duration_ms)::double precision AS average_latency_ms,
+                count(u.duration_ms)::int AS latency_samples,
+                count(*) FILTER(WHERE u.outcome='failed')::int AS provider_failures
+           FROM recent r
+           JOIN agent_workflow_versions v ON (v.tenant_id,v.workflow_id,v.revision)=(r.tenant_id,r.workflow_id,r.revision)
+           JOIN agent_workflows w ON w.tenant_id=r.tenant_id AND w.id=r.workflow_id
+           LEFT JOIN usage_records u ON u.tenant_id=r.tenant_id AND u.agent_run_id=r.id
+          WHERE r.tenant_id=app_tenant_id()
+          GROUP BY r.id,w.name,r.revision,r.state,r.step,r.error,r.result,r.created_at,r.approval_revision,r.input,v.steps,r.tenant_id
+          ORDER BY r.created_at DESC,r.id DESC`
       );
       return json({ flows: flows.rows, bots: bots.rows, runs: runs.rows });
     }
@@ -109,14 +127,22 @@ export async function workflows(db: Database, scope: TenantScope, op: string, bo
       return json(row, 201);
     }
     if (op === 'access') {
-      const v = z.strictObject({ id: z.uuid(), allow: z.boolean() }).safeParse(body);
+      const v = z
+        .strictObject({ id: z.uuid(), allow: z.boolean(), requireApproval: z.boolean().optional() })
+        .safeParse(body);
       if (!v.success) return bad();
       const r = await c.query(
-        'UPDATE chatbots SET allow_workflow_rag=$2 WHERE tenant_id=app_tenant_id() AND id=$1 RETURNING id',
-        [v.data.id, v.data.allow]
+        'UPDATE chatbots SET allow_workflow_rag=$2,workflow_approval_required=COALESCE($3,workflow_approval_required) WHERE tenant_id=app_tenant_id() AND id=$1 AND archived_at IS NULL AND (NOT $2 OR is_active) RETURNING id',
+        [v.data.id, v.data.allow, v.data.requireApproval ?? null]
       );
       if (!r.rows.length) return bad(404);
       await audit(c, v.data.id, v.data.allow ? 'workflow.rag_allowed' : 'workflow.rag_revoked');
+      if (v.data.requireApproval !== undefined)
+        await audit(
+          c,
+          v.data.id,
+          v.data.requireApproval ? 'workflow.approval_required' : 'workflow.approval_removed'
+        );
       return json({ ok: true });
     }
     if (op === 'run') {
@@ -148,7 +174,12 @@ export async function workflows(db: Database, scope: TenantScope, op: string, bo
     const v = z
       .strictObject({
         id: z.uuid(),
-        action: z.enum(['active', 'paused', 'archived', 'cancel', 'approve'])
+        action: z.enum(['active', 'paused', 'archived', 'restore', 'cancel', 'approve']),
+        approvalRevision: z
+          .string()
+          .regex(/^[1-9]\d{0,17}$/)
+          .optional(),
+        expectedStep: z.number().int().min(0).max(11).optional()
       })
       .safeParse(body);
     if (!v.success) return bad();
@@ -158,13 +189,26 @@ export async function workflows(db: Database, scope: TenantScope, op: string, bo
         ? await c.query(
             action === 'cancel'
               ? "UPDATE agent_runs SET state='cancelled' WHERE id=$1 AND tenant_id=app_tenant_id() AND state IN('calling','queued','approval') RETURNING id"
-              : "UPDATE agent_runs SET state='queued',step=step+1,next_at=now() WHERE id=$1 AND tenant_id=app_tenant_id() AND state='approval' AND deadline>now() RETURNING id",
-            [id]
+              : `UPDATE agent_runs SET state='queued',
+                 approved_step=CASE WHEN approval_revision IS NOT NULL THEN step END,
+                 approved_revision=approval_revision,approval_revision=NULL,
+                 step=CASE WHEN approval_revision IS NULL THEN step+1 ELSE step END,next_at=now()
+                 WHERE id=$1 AND tenant_id=app_tenant_id() AND state='approval' AND deadline>now()
+                 AND approval_revision IS NOT DISTINCT FROM $2::bigint
+                 AND (step=$3 OR ($3 IS NULL AND approval_revision IS NULL)) RETURNING id`,
+            action === 'cancel'
+              ? [id]
+              : [id, v.data.approvalRevision ?? null, v.data.expectedStep ?? null]
           )
-        : await c.query(
-            "UPDATE agent_workflows SET state=$2,next_at=CASE WHEN $2='active' AND trigger_kind='interval' THEN now()+interval_minutes*interval '1 minute' END WHERE id=$1 AND tenant_id=app_tenant_id() AND state<>'archived' RETURNING id",
-            [id, action]
-          );
+        : action === 'restore'
+          ? await c.query(
+              "UPDATE agent_workflows SET state='paused',next_at=NULL WHERE id=$1 AND tenant_id=app_tenant_id() AND state='archived' RETURNING id",
+              [id]
+            )
+          : await c.query(
+              "UPDATE agent_workflows SET state=$2,next_at=CASE WHEN $2='active' AND trigger_kind='interval' THEN now()+interval_minutes*interval '1 minute' END WHERE id=$1 AND tenant_id=app_tenant_id() AND state<>'archived' RETURNING id",
+              [id, action]
+            );
     if (!result.rows.length) return bad(409);
     if (action === 'archived')
       await c.query(

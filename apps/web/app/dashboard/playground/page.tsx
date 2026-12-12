@@ -20,6 +20,10 @@ export default async function PlaygroundPage({
     cache: 'no-store'
   });
   if (!bots.ok) return <main className="state">Unable to load chatbots.</main>;
+  const sources = await fetch(`${api}/v1/tenants/${tenantId}/knowledge-sources`, {
+    headers: { cookie },
+    cache: 'no-store'
+  });
   return (
     <main className="page">
       <PageIntro
@@ -32,6 +36,7 @@ export default async function PlaygroundPage({
         preferredBot={(await searchParams).chatbot ?? ''}
         tenantId={tenantId}
         bots={(await bots.json()) as never[]}
+        sources={sources.ok ? await sources.json() : null}
       />
     </main>
   );

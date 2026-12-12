@@ -44,7 +44,9 @@ export async function agentRevisions(
     return json({ error: 'INVALID_CURSOR' }, 400);
   const lock = method === 'POST' ? ' FOR UPDATE' : '';
   const bot = await c.query(
-    'SELECT id FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1' + lock,
+    'SELECT id FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1' +
+      (method === 'POST' ? ' AND archived_at IS NULL' : '') +
+      lock,
     [id]
   );
   if (!bot.rows.length) return json({ error: 'NOT_FOUND' }, 404);

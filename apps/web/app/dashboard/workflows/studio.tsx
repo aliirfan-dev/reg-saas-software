@@ -17,7 +17,13 @@ type Flow = {
   trigger_kind: string;
   interval_minutes: number | null;
 };
-type Bot = { id: string; name: string; is_active: boolean; allow_workflow_rag: boolean };
+type Bot = {
+  id: string;
+  name: string;
+  is_active: boolean;
+  allow_workflow_rag: boolean;
+  workflow_approval_required: boolean;
+};
 type Data = {
   flows: Flow[];
   bots: Bot[];
@@ -28,7 +34,30 @@ type Data = {
     step: number;
     error: string | null;
     result: { answer?: string } | null;
-    history: unknown[] | null;
+    revision: number;
+    created_at: string;
+    approval_revision: string | null;
+    pending_input: string | null;
+    current_step: WorkflowStep | null;
+    history:
+      | {
+          step: number;
+          kind: string;
+          detail: {
+            bot?: string;
+            revision?: string;
+            status?: string;
+            next?: number;
+            sources?: string[];
+          };
+        }[]
+      | null;
+    provider_requests: number;
+    recorded_tokens: string;
+    estimated_cost_micros: string;
+    average_latency_ms: number | null;
+    latency_samples: number;
+    provider_failures: number;
   }[];
 };
 const empty: WorkflowStep[] = [{ kind: 'approval' }, { kind: 'finish' }];
@@ -134,19 +163,32 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
         </p>
         {!data.bots.length && <p>Create a chatbot to use an assistant step.</p>}
         {data.bots.map((bot) => (
-          <label key={bot.id} className="workflow-permission">
-            <input
-              type="checkbox"
-              disabled={busy || (!bot.is_active && !bot.allow_workflow_rag)}
-              checked={bot.allow_workflow_rag}
+          <label key={bot.id} className="stack">
+            {bot.name} {bot.is_active ? '' : '(disabled)'}
+            <select
+              disabled={busy || !bot.is_active}
+              value={
+                !bot.allow_workflow_rag
+                  ? 'deny'
+                  : bot.workflow_approval_required
+                    ? 'review'
+                    : 'allow'
+              }
               onChange={(event) => {
-                const allow = event.target.checked;
+                const mode = event.target.value;
                 void act(async () => {
-                  await send('access', { id: bot.id, allow });
+                  await send('access', {
+                    id: bot.id,
+                    allow: mode !== 'deny',
+                    requireApproval: mode === 'review'
+                  });
                 });
               }}
-            />
-            {bot.name} <code>{bot.id}</code>
+            >
+              <option value="deny">Block workflow calls</option>
+              <option value="review">Require owner approval for each assistant step</option>
+              <option value="allow">Allow workflow calls without an extra approval</option>
+            </select>
           </label>
         ))}
       </section>
@@ -397,6 +439,11 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
             <button className="secondary" onClick={() => edit(flow, true)}>
               Duplicate
             </button>
+            {flow.state === 'archived' && (
+              <button disabled={busy} onClick={() => manage(flow.id, 'restore')}>
+                Restore as paused
+              </button>
+            )}
             {flow.state !== 'archived' && (
               <>
                 <button className="secondary" onClick={() => edit(flow)}>
@@ -444,7 +491,7 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
           </article>
         ))}
       </section>
-      <section className="panel">
+      <section className="panel" id="recent-executions">
         <h2>Recent executions</h2>
         <button className="secondary" disabled={busy} onClick={() => void act(async () => {})}>
           Refresh status
@@ -454,21 +501,102 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
           <article key={run.id} className="workflow-summary">
             <h3>{run.name}</h3>
             <p>
-              {run.state} · step {run.step + 1} {run.error}
+              {run.state}
+              {run.state !== 'done' && ` · step ${run.step + 1}`} · version {run.revision} ·{' '}
+              {new Date(run.created_at).toLocaleString('en-US', { timeZone: 'UTC' })} UTC
             </p>
+            {run.error && (
+              <p className="error">
+                {run.error} ·{' '}
+                {run.error === 'CALL_OUTCOME_UNKNOWN'
+                  ? 'Check provider usage before resubmitting. A charge may already exist.'
+                  : run.error === 'AGENT_ACCESS_REVOKED'
+                    ? 'Review the assistant’s active status and workflow permission.'
+                    : run.error === 'PROVIDER_RATE_LIMITED'
+                      ? 'Check provider rate limits and retry status.'
+                      : 'Review assistant configuration, owner access and usage limits.'}
+              </p>
+            )}
+            <div className="analytics-grid" aria-label="Execution usage metrics">
+              <p>{run.provider_requests} provider requests</p>
+              <p>{Number(run.recorded_tokens).toLocaleString()} recorded tokens</p>
+              <p>
+                {run.average_latency_ms === null
+                  ? 'Latency unavailable'
+                  : `${Math.round(run.average_latency_ms)} ms average · ${run.latency_samples} measured calls`}
+              </p>
+              <p>
+                {Number(run.estimated_cost_micros) > 0
+                  ? `${Number(run.estimated_cost_micros).toLocaleString()} recorded cost estimate · micros`
+                  : 'Provider cost estimate unavailable'}
+              </p>
+              <p>
+                {run.provider_failures} provider{' '}
+                {run.provider_failures === 1 ? 'failure' : 'failures'}
+              </p>
+            </div>
             {run.result?.answer && <p>{run.result.answer}</p>}
             {run.history && (
               <details>
                 <summary>Execution history</summary>
-                <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                  {JSON.stringify(run.history, null, 2)}
-                </pre>
+                <ol>
+                  {run.history.map(({ step, kind, detail }) => (
+                    <li key={step}>
+                      Step {step + 1} · {kind}
+                      {detail.bot && (
+                        <>
+                          {' '}
+                          · {data.bots.find((b) => b.id === detail.bot)?.name ?? detail.bot}{' '}
+                          {detail.revision && `v${detail.revision}`} · {detail.status}
+                        </>
+                      )}
+                      {detail.next !== undefined &&
+                        kind !== 'finish' &&
+                        ` → step ${detail.next + 1}`}
+                      {detail.sources?.length ? (
+                        <details>
+                          <summary>Source chunk IDs</summary>
+                          {detail.sources.map((id) => (
+                            <p key={id}>{id}</p>
+                          ))}
+                        </details>
+                      ) : null}
+                    </li>
+                  ))}
+                </ol>
               </details>
             )}
             {run.state === 'approval' && (
-              <button disabled={busy} onClick={() => manage(run.id, 'approve')}>
-                Approve next step
-              </button>
+              <div>
+                <p>Task for review</p>
+                <blockquote>{run.pending_input}</blockquote>
+                {run.current_step?.kind === 'agent' && (
+                  <p>
+                    Assistant{' '}
+                    {data.bots.find((b) => b.id === (run.current_step as { bot: string }).bot)
+                      ?.name ?? 'unavailable'}{' '}
+                    · revision {run.approval_revision} ·{' '}
+                    {run.current_step.context === 'previous'
+                      ? 'Include the previous result'
+                      : 'Original question'}
+                  </p>
+                )}
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    void act(async () => {
+                      await send('manage', {
+                        id: run.id,
+                        action: 'approve',
+                        expectedStep: run.step,
+                        approvalRevision: run.approval_revision ?? undefined
+                      });
+                    })
+                  }
+                >
+                  {run.approval_revision ? 'Approve assistant call' : 'Approve next step'}
+                </button>
+              </div>
             )}
             {['approval', 'queued', 'calling'].includes(run.state) && (
               <button

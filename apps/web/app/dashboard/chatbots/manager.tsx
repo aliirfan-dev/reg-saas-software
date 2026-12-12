@@ -15,11 +15,32 @@ type Bot = {
   public_id: string;
   allowed_domains: string[];
   is_active: boolean;
+  archived_at: string | null;
   workspace_memory_enabled: boolean;
   personal_memory_enabled: boolean;
   auto_memory_capture_enabled: boolean;
 };
 type ChatProviderOption = { id: string; provider: string; model: string };
+const templates = [
+  {
+    title: 'Customer support',
+    responseStyle: 'friendly',
+    instructions:
+      'Give one actionable answer at a time. Use the documented procedures. Ask a clarifying question when the issue is ambiguous. If the information is missing, say so and recommend contacting support. Never claim a ticket was created.'
+  },
+  {
+    title: 'Technical specialist',
+    responseStyle: 'technical',
+    instructions:
+      'Explain prerequisites, ordered steps and verification checks using the provided technical documentation. Distinguish documented behavior from unknowns. Do not invent parameters, commands or versions.'
+  },
+  {
+    title: 'Policy research',
+    responseStyle: 'concise',
+    instructions:
+      'Answer from policy text only. Identify applicable conditions and exceptions. Note conflicting or insufficient evidence and ask for clarification instead of guessing.'
+  }
+];
 export default function BotManager({
   tenantId,
   initialBots,
@@ -36,6 +57,9 @@ export default function BotManager({
   const [bots, setBots] = useState(initialBots);
   const [name, setName] = useState('');
   const [welcome, setWelcome] = useState('How can I help you today?');
+  const [templateIndex, setTemplateIndex] = useState('');
+  const template = templateIndex === '' ? undefined : templates[Number(templateIndex)];
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [selectedWidget, setSelectedWidget] = useState<Bot | null>(null);
@@ -55,17 +79,32 @@ export default function BotManager({
     };
     if (body) init.body = JSON.stringify(body);
     const r = await tenantFetch(`/api/tenants/${tenantId}/chatbots${path}`, init);
-    if (!r.ok) throw new Error();
+    if (!r.ok) throw new Error(r.status === 409 ? 'CONFLICT' : 'REQUEST_REJECTED');
     return r.status === 204 ? null : r.json();
   }
   async function create(e: React.FormEvent) {
     e.preventDefault();
+    if (creating) return;
+    setCreating(true);
+    setNotice('');
+    setError('');
     try {
-      const b = await call('', 'POST', { name, welcomeMessage: welcome });
-      setBots([...bots, b]);
+      const b = await call('', 'POST', {
+        name,
+        welcomeMessage: welcome,
+        ...(template
+          ? { instructions: template.instructions, responseStyle: template.responseStyle }
+          : {})
+      });
+      setBots((rows) => [b, ...rows]);
       setName('');
+      setTemplateIndex('');
+      setSelectedWidget(null);
+      setNotice('Assistant created. Review the settings and connect knowledge before enabling it.');
     } catch {
-      setError('Unable to save chatbot.');
+      setError('Unable to save chatbot. Check its name, welcome message and workspace allowance.');
+    } finally {
+      setCreating(false);
     }
   }
   const [copying, setCopying] = useState(false);
@@ -80,11 +119,12 @@ export default function BotManager({
         welcomeMessage: b.welcome_message,
         language: b.language,
         instructions: b.instructions,
-        responseStyle: b.response_style
+        responseStyle: b.response_style,
+        chatProviderCredentialId: b.chat_provider_credential_id
       });
       setBots((rows) => [next, ...rows]);
       setNotice(
-        'Assistant settings copied. Connect knowledge and enable the new assistant when ready.'
+        'Instructions, greeting, language, response style and model copied. Knowledge assignments, memory, workflow and public access were not copied.'
       );
     } catch {
       setError('Unable to duplicate this assistant. Check your chatbot allowance.');
@@ -127,13 +167,50 @@ export default function BotManager({
       setSavingSettings(false);
     }
   }
+  const [changing, setChanging] = useState(false);
+  async function archive(b: Bot) {
+    const archived = !b.archived_at;
+    if (
+      changing ||
+      (archived &&
+        !confirm(
+          'Archive this assistant? Public access and workflow permission will stop. History and knowledge will be retained.'
+        ))
+    )
+      return;
+    setChanging(true);
+    setError('');
+    setNotice('');
+    try {
+      const update = await call('/' + b.id, 'PATCH', { archived });
+      setBots((rows) => rows.map((row) => (row.id === b.id ? { ...row, ...update } : row)));
+      if (editingBot?.id === b.id) setEditingBot(null);
+      if (selectedWidget?.id === b.id) setSelectedWidget(null);
+      setNotice(
+        archived
+          ? 'Assistant archived.'
+          : 'Assistant restored. Review its settings before enabling it. Workflow access remains off.'
+      );
+      router.refresh();
+    } catch {
+      setError('Unable to change archive status. Refresh and try again.');
+    } finally {
+      setChanging(false);
+    }
+  }
   async function toggle(b: Bot) {
+    setChanging(true);
+    setNotice('');
+    setError('');
     try {
       const u = await call(`/${b.id}`, 'PATCH', { isActive: !b.is_active });
-      setBots(bots.map((x) => (x.id === b.id ? { ...x, ...u } : x)));
+      setBots((rows) => rows.map((x) => (x.id === b.id ? { ...x, ...u } : x)));
+      if (selectedWidget?.id === b.id) setSelectedWidget({ ...b, ...u });
       router.refresh();
     } catch {
       setError('Unable to update chatbot.');
+    } finally {
+      setChanging(false);
     }
   }
   async function toggleMemory(b: Bot, scope: 'workspace' | 'personal' | 'automatic') {
@@ -201,12 +278,30 @@ export default function BotManager({
     }
   }
   async function remove(b: Bot) {
-    if (!confirm(`Delete ${b.name}?`)) return;
+    if (
+      changing ||
+      !confirm(
+        `Delete ${b.name}, its revisions, drafts and associated memories? Archive instead to preserve history.`
+      )
+    )
+      return;
+    setChanging(true);
+    setError('');
+    setNotice('');
     try {
       await call(`/${b.id}`, 'DELETE');
-      setBots(bots.filter((x) => x.id !== b.id));
-    } catch {
-      setError('Unable to delete chatbot.');
+      setBots((rows) => rows.filter((x) => x.id !== b.id));
+      if (editingBot?.id === b.id) setEditingBot(null);
+      if (selectedWidget?.id === b.id) setSelectedWidget(null);
+      setNotice('Assistant deleted.');
+    } catch (error) {
+      setError(
+        error instanceof Error && error.message === 'CONFLICT'
+          ? 'This assistant has linked knowledge or conversations. Archive it to retain them privately.'
+          : 'Unable to delete chatbot.'
+      );
+    } finally {
+      setChanging(false);
     }
   }
   return (
@@ -232,7 +327,27 @@ export default function BotManager({
             placeholder="Welcome message"
           />
         </label>
-        <button>Create chatbot</button>
+        {canPublish && (
+          <label>
+            Starting instructions
+            <select
+              name="assistantTemplate"
+              value={templateIndex}
+              onChange={(event) => setTemplateIndex(event.target.value)}
+            >
+              <option value="">Blank assistant</option>
+              {templates.map((entry, i) => (
+                <option key={entry.title} value={i}>
+                  {entry.title}
+                </option>
+              ))}
+            </select>
+            {template && <small>{template.instructions}</small>}
+          </label>
+        )}
+        <button disabled={creating || !name.trim() || !welcome.trim()}>
+          {creating ? 'Creating…' : 'Create chatbot'}
+        </button>
       </form>
       {!selectedWidget && notice && <p role="status">{notice}</p>}
       {error && (
@@ -255,44 +370,69 @@ export default function BotManager({
               <span>
                 <b>{b.name}</b>
                 <small>
-                  {b.language} · {b.response_style} · {b.is_active ? 'Active' : 'Disabled'}
+                  {b.language} · {b.response_style} ·{' '}
+                  {b.archived_at ? 'Archived' : b.is_active ? 'Active' : 'Disabled'}
                 </small>
               </span>
               <section className="actions">
-                <button onClick={() => toggle(b)}>{b.is_active ? 'Disable' : 'Enable'}</button>
                 {canPublish && (
-                  <button type="button" onClick={() => openSettingsEditor(b)}>
-                    Edit settings
+                  <button
+                    disabled={changing || savingSettings}
+                    className="secondary"
+                    onClick={() => void archive(b)}
+                  >
+                    {b.archived_at ? 'Restore assistant' : 'Archive assistant'}
                   </button>
                 )}
-                {canPublish && (
-                  <button disabled={copying} onClick={() => void duplicate(b)}>
-                    Duplicate settings
-                  </button>
-                )}
-                {canPublish && (
-                  <Link href={`/dashboard/chatbots/${b.id}/instructions`}>Instructions</Link>
-                )}
-                {canPublish && (
-                  <button onClick={() => void toggleMemory(b, 'workspace')}>
-                    Workspace memory: {b.workspace_memory_enabled ? 'On' : 'Off'}
-                  </button>
-                )}
-                {canPublish && (
-                  <button onClick={() => void toggleMemory(b, 'personal')}>
-                    Personal memory: {b.personal_memory_enabled ? 'On' : 'Off'}
-                  </button>
-                )}
-                {canPublish && (
-                  <button onClick={() => void toggleMemory(b, 'automatic')}>
-                    Opt-in extraction: {b.auto_memory_capture_enabled ? 'On' : 'Off'}
-                  </button>
+                {!b.archived_at && (
+                  <>
+                    {canPublish && (
+                      <button disabled={changing} onClick={() => toggle(b)}>
+                        {b.is_active ? 'Disable' : 'Enable'}
+                      </button>
+                    )}
+                    {b.is_active && (
+                      <Link href={`/dashboard/playground?chatbot=${b.id}`}>Test assistant</Link>
+                    )}
+                    {canPublish && (
+                      <button type="button" onClick={() => openSettingsEditor(b)}>
+                        Edit settings
+                      </button>
+                    )}
+                    {canPublish && (
+                      <button disabled={copying} onClick={() => void duplicate(b)}>
+                        Duplicate settings
+                      </button>
+                    )}
+                    {canPublish && (
+                      <Link href={`/dashboard/chatbots/${b.id}/instructions`}>Instructions</Link>
+                    )}
+                    {canPublish && (
+                      <button onClick={() => void toggleMemory(b, 'workspace')}>
+                        Workspace memory: {b.workspace_memory_enabled ? 'On' : 'Off'}
+                      </button>
+                    )}
+                    {canPublish && (
+                      <button onClick={() => void toggleMemory(b, 'personal')}>
+                        Personal memory: {b.personal_memory_enabled ? 'On' : 'Off'}
+                      </button>
+                    )}
+                    {canPublish && (
+                      <button onClick={() => void toggleMemory(b, 'automatic')}>
+                        Opt-in extraction: {b.auto_memory_capture_enabled ? 'On' : 'Off'}
+                      </button>
+                    )}
+                    {canPublish && (
+                      <button onClick={() => openWidgetSettings(b)}>Widget settings</button>
+                    )}
+                    {canPublish && (
+                      <button className="danger" disabled={changing} onClick={() => remove(b)}>
+                        Delete
+                      </button>
+                    )}
+                  </>
                 )}
                 <Link href={`/dashboard/chatbots/${b.id}/diagnostics`}>Diagnostics</Link>
-                <button onClick={() => openWidgetSettings(b)}>Widget settings</button>
-                <button className="danger" onClick={() => remove(b)}>
-                  Delete
-                </button>
               </section>
             </div>
           ))}

@@ -442,7 +442,26 @@ try {
     });
     if (created.ok) bots = [await created.json()];
   }
-  if (bots.length) {
+  assert.ok(bots.length, 'Assistant creation must succeed');
+  const clickControl = async (label) => {
+    await until(() =>
+      evaluate(
+        `[...document.querySelectorAll("button,a")].some(b=>b.textContent.trim()===${JSON.stringify(label)}&&!b.disabled)`
+      )
+    );
+    assert.equal(
+      await evaluate(
+        `(()=>{const el=[...document.querySelectorAll("button,a")].find(b=>b.textContent.trim()===${JSON.stringify(label)}&&!b.disabled);el.click();return true})()`
+      ),
+      true
+    );
+  };
+  const hasText = (value) =>
+    until(
+      () => evaluate(`document.body.innerText.includes(${JSON.stringify(value)})`),
+      'Missing visible text: ' + value
+    );
+  {
     const settingsPath = new URL('/dashboard/chatbots', app).href;
     await navigate(settingsPath);
     await until(() => evaluate('document.body.innerText.includes("Chatbots")'));
@@ -673,10 +692,83 @@ try {
       rollbackTarget.configuration,
       'Chrome restored the saved configuration and recorded a new revision'
     );
+    await navigate(settingsPath);
+    await evaluate('window.confirm=()=>true');
+    await clickControl('Archive assistant');
+    await hasText('Assistant archived.');
+    await navigate(settingsPath);
+    await hasText('Restore assistant');
+    assert.equal(await evaluate('document.body.innerText.includes("Edit settings")'), false);
+    await screenshot(1440, 1000, 'assistant-archive-1440.png', false, '.table');
+    await screenshot(768, 1024, 'assistant-archive-768.png', false, '.table');
+    await screenshot(390, 844, 'assistant-archive-390.png', true, '.table');
+    await clickControl('Restore assistant');
+    await hasText('Assistant restored.');
+    await navigate(settingsPath);
+    await hasText('Disabled');
+    await clickControl('Enable');
+    const source = await fetch(api.origin + `/v1/tenants/${tenantId}/knowledge-sources`, {
+      method: 'POST',
+      headers: {
+        origin: app.origin,
+        cookie: cookieHeader,
+        'x-csrf-token': cookieValue('csrf'),
+        'content-type': 'application/json'
+      },
+      body: JSON.stringify({ name: 'Chrome retrieval fixture', chatbotId: bots[0].id })
+    });
+    assert.equal(source.status, 201);
+    const sourceId = (await source.json()).id;
+    await navigate(settingsPath);
+    await clickControl('Test assistant');
+    await until(
+      () =>
+        evaluate(
+          `[...document.querySelectorAll("select")].some(el=>el.value===${JSON.stringify(bots[0].id)})`
+        ),
+      'Test link did not select the restored assistant'
+    );
+    await until(
+      () =>
+        evaluate(
+          `document.querySelector('select[name=sourceId] option[value="${sourceId}"]')!==null`
+        ),
+      'Expected assigned knowledge source'
+    );
+    assert.equal(
+      await evaluate(
+        `(()=>{const el=document.querySelector('select[name=sourceId]');el.closest('details').open=true;el.value="${sourceId}";el.dispatchEvent(new Event('change',{bubbles:true}));return true})()`
+      ),
+      true
+    );
+    await until(() =>
+      evaluate('document.querySelector("details fieldset input[type=checkbox]")?.disabled===true')
+    );
+    await fill('form.composer textarea', 'Which passage matches?');
+    await screenshot(1440, 1000, 'retrieval-1440.png', false, 'form.composer');
+    await screenshot(768, 1024, 'retrieval-768.png', false, 'form.composer');
+    await screenshot(390, 844, 'retrieval-390.png', true, 'form.composer');
+    await clickControl('Ask chatbot');
+    await until(
+      () => evaluate('document.body.innerText.includes("Configure an embedding model")'),
+      'Expected missing embedding configuration',
+      () => evaluate('document.querySelector("p.notice")?.innerText')
+    );
   }
 
   await navigate(new URL('/dashboard/workflows', app).href);
   await until(() => evaluate('document.body.innerText.includes("Workflow steps")'));
+  const choosePolicy =
+    '[...document.querySelectorAll("select")].find(el=>el.querySelector("option[value=review]"))';
+  assert.equal(await evaluate(`(${choosePolicy}).value`), 'deny');
+  await evaluate(
+    `(()=>{const el=${choosePolicy};el.value="review";el.dispatchEvent(new Event('change',{bubbles:true}))})()`
+  );
+  await hasText('Workspace updated.');
+  await navigate(new URL('/dashboard/workflows', app).href);
+  await hasText('Workflow steps');
+  assert.equal(await evaluate(`(${choosePolicy}).value`), 'review');
+  await clickControl('Add assistant');
   const workflowName = 'Chrome visual workflow ' + randomUUID().slice(0, 8);
   await fill('form.stack input[maxlength="100"]', workflowName);
   await evaluate(
@@ -715,7 +807,7 @@ try {
   await evaluate(
     `(()=>{const row=[...document.querySelectorAll('.workflow-summary')].find(x=>x.querySelector('h3')?.textContent===${JSON.stringify(workflowName)});if(!row)throw Error('saved workflow row missing');[...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='Edit').click()})()`
   );
-  await until(() => evaluate('document.querySelectorAll(".workflow-node").length === 3'));
+  await until(() => evaluate('document.querySelectorAll(".workflow-node").length === 4'));
   await screenshot(1440, 1000, 'workflow-1440.png');
   await screenshot(768, 1024, 'workflow-768.png');
   await screenshot(390, 844, 'workflow-390.png', true);
@@ -726,10 +818,126 @@ try {
   await fill('input[name="question"]', 'Acceptance-only queued workflow');
   await evaluate('(()=>document.querySelector("input[name=question]").form.requestSubmit())()');
   await until(() => evaluate('document.body.innerText.includes("queued · step 1")'));
+  const workflowListResponse = await fetch(api.origin + `/v1/tenants/${tenantId}/workflows`, {
+    headers: { cookie: cookieHeader }
+  });
+  assert.equal(workflowListResponse.status, 200);
+  const workflowData = await workflowListResponse.json();
+  const acceptedRun = workflowData.runs[0];
+  assert.ok(acceptedRun?.id, 'The queued workflow run is persisted');
+  const runMetricsPool = new Pool({ connectionString: databaseUrl.href, max: 1 });
+  const runMetricsClient = await runMetricsPool.connect();
+  try {
+    await runMetricsClient.query('BEGIN');
+    await runMetricsClient.query(
+      "SELECT set_config('app.tenant_id',$1,true),set_config('app.user_id',$2,true)",
+      [tenantId, identity.userId]
+    );
+    await runMetricsClient.query(
+      `INSERT INTO usage_records(tenant_id,chatbot_id,agent_run_id,kind,outcome,provider,model,input_tokens,output_tokens,estimated_cost_micros,duration_ms)
+       VALUES(app_tenant_id(),$1,$2,'chat','succeeded','browser-fixture','fixture',5,8,250,120),
+             (app_tenant_id(),$1,$2,'embedding','failed','browser-fixture','fixture',2,0,0,180)`,
+      [bots[0].id, acceptedRun.id]
+    );
+    await runMetricsClient.query('COMMIT');
+  } catch (error) {
+    await runMetricsClient.query('ROLLBACK');
+    throw error;
+  } finally {
+    runMetricsClient.release();
+    await runMetricsPool.end();
+  }
+  await evaluate(
+    '(()=>[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Refresh status").click())()'
+  );
+  await until(() =>
+    evaluate(
+      `(()=>{const row=[...document.querySelectorAll('.workflow-summary')].find(x=>x.innerText.includes(${JSON.stringify('queued · step 1')}));return row?.innerText.includes('2 provider requests')&&row?.innerText.includes('15 recorded tokens')})()`
+    )
+  );
+  assert.equal(
+    await evaluate(
+      `(()=>{const row=[...document.querySelectorAll('.workflow-summary')].find(x=>x.innerText.includes(${JSON.stringify('queued · step 1')}));return row?.innerText.includes('150 ms average')&&row?.innerText.includes('250 recorded cost estimate · micros')&&row?.innerText.includes('1 provider failure')})()`
+    ),
+    true,
+    'Execution metrics reflect the run-scoped provider receipts'
+  );
+  await screenshot(1440, 1000, 'workflow-execution-1440.png', false, '#recent-executions');
+  await screenshot(768, 1024, 'workflow-execution-768.png', false, '#recent-executions');
+  await screenshot(390, 844, 'workflow-execution-390.png', true, '#recent-executions');
   await evaluate(
     '(()=>[...document.querySelectorAll(".workflow-summary button")].find(b=>b.textContent.trim()==="Cancel run").click())()'
   );
   await until(() => evaluate('document.body.innerText.includes("cancelled · step 1")'));
+  await fill('input[name="question"]', 'Review pending assistant task');
+  await clickControl('Queue run');
+  await hasText('queued · step 1');
+  const { createDatabase } = await import('../packages/database/src/index.ts');
+  const { tickTenant } = await import('../apps/api/src/workflow-runtime.ts');
+  const localDb = createDatabase(databaseUrl.href);
+  let unexpectedCalls = 0;
+  const tick = () =>
+    tickTenant(localDb, tenantId, {
+      answer: async () => {
+        unexpectedCalls++;
+        throw Error('No provider call authorized in browser test');
+      }
+    });
+  try {
+    await tick();
+    await clickControl('Refresh status');
+    await clickControl('Approve next step');
+    await hasText('queued · step 2');
+    await tick();
+    await clickControl('Refresh status');
+    await hasText('Approve assistant call');
+    await hasText('Review pending assistant task');
+    await screenshot(1440, 1000, 'assistant-policy-1440.png', false, '#recent-executions');
+    await screenshot(768, 1024, 'assistant-policy-768.png', false, '#recent-executions');
+    await screenshot(390, 844, 'assistant-policy-390.png', true, '#recent-executions');
+    await clickControl('Approve assistant call');
+    await hasText('queued · step 2');
+    await clickControl('Cancel run');
+    await hasText('cancelled · step 2');
+    assert.equal(unexpectedCalls, 0);
+  } finally {
+    await localDb.close();
+  }
+  await evaluate('window.confirm=()=>true');
+  await clickControl('Archive');
+  await clickControl('Restore as paused');
+  await hasText('paused · version 1');
+  await navigate(new URL('/dashboard/chatbots', app).href);
+  await hasText('Create chatbot');
+  await evaluate('window.confirm=()=>true');
+  await clickControl('Delete');
+  await hasText('This assistant has linked knowledge');
+  await fill('form.botform input[maxlength="120"]', 'Chrome policy assistant');
+  await evaluate(
+    `(()=>{const el=document.querySelector('[name=assistantTemplate]');el.value="2";el.dispatchEvent(new Event('change',{bubbles:true}))})()`
+  );
+  await hasText('Answer from policy text only.');
+  await clickControl('Create chatbot');
+  await hasText('Assistant created.');
+  await clickControl('Duplicate settings');
+  await hasText('Chrome policy assistant (copy)');
+  const copies = await (
+    await fetch(api.origin + `/v1/tenants/${tenantId}/chatbots`, {
+      headers: { cookie: cookieHeader }
+    })
+  ).json();
+  const copy = copies.find((x) => x.name === 'Chrome policy assistant (copy)');
+  assert.equal(copy.is_active, false);
+  assert.equal(copy.response_style, 'concise');
+  assert.match(copy.instructions, /Answer from policy text only/);
+  await clickControl('Delete');
+  await hasText('Assistant deleted.');
+  await navigate(new URL('/dashboard/chatbots', app).href);
+  await hasText('Chrome policy assistant');
+  assert.equal(
+    await evaluate('document.body.innerText.includes("Chrome policy assistant (copy)")'),
+    false
+  );
 
   assert.deepEqual(browserErrors, [], 'No browser runtime errors');
   console.log(
@@ -739,7 +947,10 @@ try {
       tenantIsolation: 'foreign tenant memory list returned 403',
       memoryManagement: 'create, search, edit, consent and delete exercised in browser',
       visualWorkflow:
-        'created, enabled, queued and cancelled a persisted workflow through the browser',
+        'created, enabled, queued, approved, cancelled, archived and restored a persisted workflow through the browser',
+      assistantLifecycle: 'archived, restored disabled, enabled and opened in the playground',
+      runAnalytics:
+        'verified persisted request, token, estimated cost, latency and failure metrics',
       screenshots: [
         'memory-1440.png',
         'memory-768.png',
@@ -750,6 +961,18 @@ try {
         'workflow-1440.png',
         'workflow-768.png',
         'workflow-390.png',
+        'workflow-execution-1440.png',
+        'workflow-execution-768.png',
+        'workflow-execution-390.png',
+        'assistant-archive-1440.png',
+        'assistant-archive-768.png',
+        'assistant-archive-390.png',
+        'assistant-policy-1440.png',
+        'assistant-policy-768.png',
+        'assistant-policy-390.png',
+        'retrieval-1440.png',
+        'retrieval-768.png',
+        'retrieval-390.png',
         'chatbot-settings-1440.png',
         'chatbot-settings-768.png',
         'chatbot-settings-390.png',
