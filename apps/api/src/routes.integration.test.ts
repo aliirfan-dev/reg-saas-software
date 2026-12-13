@@ -822,6 +822,94 @@ live('HTTP security integration', () => {
       expect((await manage('archived')).status).toBe(200);
       expect((await manage('restore')).status).toBe(200);
       expect((await list()).flows[0].state).toBe('paused');
+
+      // Exercise the evaluation path with the same encrypted HTTP fixture and real vector index.
+      expect((await call('access', { id: bot, allow: true, requireApproval: false })).status).toBe(
+        200
+      );
+      const check = {
+        kind: 'answered',
+        question: 'Review test',
+        contains: 'fixture',
+        filename: 'test.txt'
+      };
+      const step = { kind: 'agent', bot, context: 'question', check };
+      const scenario = {
+        name: 'Retrieval case',
+        expected: 0,
+        trigger: 'manual',
+        steps: [step, { kind: 'finish' }]
+      };
+      for (const change of [
+        { trigger: 'interval', minutes: 60 },
+        { trigger: 'support.opened' },
+        { steps: [step, { kind: 'approval' }, { kind: 'finish' }] },
+        { steps: [{ ...step, bot: publicBot }, { kind: 'finish' }] }
+      ]) {
+        expect((await call('save', { ...scenario, ...change })).status).toBe(400);
+      }
+      const saved = await (await call('save', scenario)).json();
+      const enable = () => call('manage', { id: saved.id, action: 'active' });
+      expect((await enable()).status).toBe(200);
+      const run = {
+        id: saved.id,
+        requestId: crypto.randomUUID(),
+        question: check.question,
+        expectedRevision: 1
+      };
+      for (const change of [
+        { question: 'Different' },
+        { expectedRevision: 2 },
+        { expectedRevision: undefined }
+      ]) {
+        expect((await call('run', { ...run, ...change })).status).toBe(409);
+      }
+      expect((await workflows(db, { userId: owner, tenantId: tenant }, 'run', run)).status).toBe(
+        409
+      );
+      expect((await call('run', run)).status).toBe(201);
+      expect((await call('run', run)).status).toBe(200);
+      await tick();
+      await tick();
+      expect(await latest()).toMatchObject({
+        state: 'done',
+        provider_requests: 2,
+        recorded_tokens: '7',
+        revision: 1,
+        history: [
+          {
+            detail: {
+              evaluation: { passed: true, expected: check, answerMatched: true, sourceRank: 1 }
+            }
+          },
+          { kind: 'finish' }
+        ]
+      });
+      const updated = await call('save', {
+        ...scenario,
+        id: saved.id,
+        expected: 1,
+        steps: [
+          { ...step, check: { kind: 'no_context', question: check.question } },
+          { kind: 'finish' }
+        ]
+      });
+      expect(updated.status).toBe(201);
+      expect((await enable()).status).toBe(200);
+      expect((await call('run', { ...run, requestId: crypto.randomUUID() })).status).toBe(409);
+      expect(
+        (await call('run', { ...run, requestId: crypto.randomUUID(), expectedRevision: 2 })).status
+      ).toBe(201);
+      await tick();
+      expect(await latest()).toMatchObject({
+        state: 'failed',
+        error: 'EVALUATION_MISMATCH',
+        revision: 2,
+        provider_requests: 2,
+        history: [{ detail: { status: 'answered', evaluation: { passed: false } } }]
+      });
+      expect((await list()).runs[1].history[0].detail.evaluation.passed).toBe(true);
+      expect(http).toHaveBeenCalledTimes(6);
     } finally {
       vi.unstubAllEnvs();
     }

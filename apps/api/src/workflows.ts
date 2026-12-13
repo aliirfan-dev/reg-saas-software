@@ -1,10 +1,12 @@
 import { z } from 'zod';
+import { checkSchema } from './agent-evaluation.js';
 import type { Database, ScopedClient, TenantScope } from '@rag/database';
 const rules = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('agent'),
     bot: z.uuid(),
-    context: z.enum(['question', 'previous'])
+    context: z.enum(['question', 'previous']),
+    check: checkSchema.optional()
   }),
   z.strictObject({
     kind: z.literal('branch'),
@@ -28,6 +30,12 @@ const definition = z
   .superRefine((v, c) => {
     if (
       v.steps.at(-1)?.kind !== 'finish' ||
+      v.steps.some(
+        (s, i) =>
+          s.kind === 'agent' &&
+          s.check &&
+          (i !== 0 || v.steps.length !== 2 || s.context !== 'question' || v.trigger !== 'manual')
+      ) ||
       (v.trigger === 'interval') !== (v.minutes !== undefined) ||
       v.steps.some(
         (s, i) => s.kind === 'branch' && (s.otherwise <= i || s.otherwise >= v.steps.length)
@@ -150,17 +158,38 @@ export async function workflows(db: Database, scope: TenantScope, op: string, bo
         .strictObject({
           id: z.uuid(),
           requestId: z.uuid(),
+          expectedRevision: z.number().int().positive().optional(),
           question: z.string().trim().min(1).max(2000)
         })
         .safeParse(body);
       if (!v.success) return bad();
       const prior = (
         await c.query(
-          'SELECT id,input FROM agent_runs WHERE tenant_id=app_tenant_id() AND workflow_id=$1 AND request_key=$2',
+          'SELECT id,input,revision FROM agent_runs WHERE tenant_id=app_tenant_id() AND workflow_id=$1 AND request_key=$2',
           [v.data.id, v.data.requestId]
         )
       ).rows[0];
-      if (prior) return prior.input === v.data.question ? json({ id: prior.id }) : bad(409);
+      if (prior)
+        return prior.input === v.data.question &&
+          (v.data.expectedRevision === undefined || prior.revision === v.data.expectedRevision)
+          ? json({ id: prior.id })
+          : bad(409);
+      const current = (
+        await c.query(
+          `SELECT w.revision,v.steps->0->'check'->>'question' AS scenario
+         FROM agent_workflows w JOIN agent_workflow_versions v ON
+         (v.tenant_id,v.workflow_id,v.revision)=(w.tenant_id,w.id,w.revision)
+         WHERE w.tenant_id=app_tenant_id() AND w.id=$1 AND w.state='active'`,
+          [v.data.id]
+        )
+      ).rows[0];
+      if (
+        !current ||
+        ((current.scenario !== null || v.data.expectedRevision !== undefined) &&
+          current.revision !== v.data.expectedRevision) ||
+        (current.scenario !== null && current.scenario !== v.data.question)
+      )
+        return bad(409);
       const r = await c.query(
         "INSERT INTO agent_runs(tenant_id,workflow_id,revision,request_key,input,actor_id) SELECT tenant_id,id,revision,$2,$3,app_user_id() FROM agent_workflows WHERE tenant_id=app_tenant_id() AND id=$1 AND state='active' AND " +
           capacity +

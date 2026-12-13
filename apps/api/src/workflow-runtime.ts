@@ -1,5 +1,6 @@
 import type { Database, ScopedClient } from '@rag/database';
 import { capacity, type Step } from './workflows.js';
+import { evaluateRetrieval } from './agent-evaluation.js';
 import { RagServiceError, type RagResponse, type RagService } from './rag-service.js';
 
 type Task = {
@@ -101,6 +102,7 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
       return {
         r,
         bot: step.bot,
+        check: step.check,
         revision: policy.revision as string,
         question:
           step.context === 'previous' && r.result?.status === 'answered'
@@ -134,6 +136,7 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
       chatbotId: bot,
       question,
       agentRunId: r.id,
+      ...(claim.check ? { retrieval: { includeMemories: false } } : {}),
       agentRevision: claim.revision
     });
   } catch (e) {
@@ -147,16 +150,21 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
     );
     return;
   }
+  const evaluation = claim.check ? evaluateRetrieval(claim.check, result) : undefined;
   await scoped(async (c) => {
     const updated = await c.query(
-      "UPDATE agent_runs SET state='queued',step=step+1,next_at=now(),attempt=0,error=NULL,result=$2 WHERE id=$1 AND tenant_id=app_tenant_id() AND state='calling' AND step=$3 AND deadline>now() RETURNING id",
-      [r.id, JSON.stringify(result), r.step]
+      `UPDATE agent_runs SET state=CASE WHEN $4 THEN 'failed' ELSE 'queued' END,
+       step=CASE WHEN $4 THEN step ELSE step+1 END,next_at=now(),attempt=0,
+       error=CASE WHEN $4 THEN 'EVALUATION_MISMATCH' END,result=$2
+       WHERE id=$1 AND tenant_id=app_tenant_id() AND state='calling' AND step=$3 AND deadline>now() RETURNING id`,
+      [r.id, JSON.stringify(result), r.step, evaluation?.passed === false]
     );
     if (updated.rows.length)
       await logStep(c, r, 'agent', {
         bot,
         revision: claim.revision,
         status: result.status,
+        evaluation,
         sources: result.sources.map((s) => s.chunkId)
       });
   });

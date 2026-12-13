@@ -1,5 +1,8 @@
+export type Check =
+  | { kind: 'no_context'; question: string }
+  | { kind: 'answered'; question: string; contains: string; filename?: string };
 export type WorkflowStep =
-  | { kind: 'agent'; bot: string; context: 'question' | 'previous' }
+  | { kind: 'agent'; bot: string; context: 'question' | 'previous'; check?: Check }
   | { kind: 'branch'; contains: string; otherwise: number }
   | { kind: 'approval' }
   | { kind: 'delay'; seconds: number }

@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll RAG+ workflows after each completed pass
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+Unit=rag-workflows.service
+
+[Install]
+WantedBy=timers.target

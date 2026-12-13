@@ -5,6 +5,7 @@ import {
   insertWorkflowStep,
   moveWorkflowStep,
   removeWorkflowStep,
+  type Check,
   type WorkflowStep
 } from './workflow-editor';
 
@@ -49,6 +50,12 @@ type Data = {
             status?: string;
             next?: number;
             sources?: string[];
+            evaluation?: {
+              passed: boolean;
+              expected: Check;
+              answerMatched?: boolean;
+              sourceRank?: number | null;
+            };
           };
         }[]
       | null;
@@ -69,6 +76,70 @@ const labels: Record<WorkflowStep['kind'], string> = {
   finish: 'Finish'
 };
 
+function TestFields({ check, change }: { check: Check; change: (next: Check) => void }) {
+  return (
+    <>
+      <label>
+        Saved question
+        <textarea
+          required
+          name="testPrompt"
+          maxLength={2000}
+          value={check.question}
+          onChange={(e) => change({ ...check, question: e.target.value })}
+        />
+      </label>
+      <label>
+        Expected result
+        <select
+          value={check.kind}
+          onChange={(e) =>
+            change(
+              e.target.value === 'answered'
+                ? { kind: 'answered', question: check.question, contains: '' }
+                : { kind: 'no_context', question: check.question }
+            )
+          }
+        >
+          <option value="answered">Answer with sources</option>
+          <option value="no_context">No relevant context</option>
+        </select>
+      </label>
+      {check.kind === 'answered' && (
+        <>
+          <label>
+            Answer must contain
+            <input
+              required
+              name="expectedText"
+              maxLength={200}
+              value={check.contains}
+              onChange={(e) => change({ ...check, contains: e.target.value })}
+            />
+          </label>
+          <label>
+            Exact source filename (optional)
+            <input
+              name="expectedSource"
+              maxLength={255}
+              value={check.filename ?? ''}
+              onChange={(e) =>
+                change(
+                  e.target.value
+                    ? { ...check, filename: e.target.value }
+                    : { kind: 'answered', question: check.question, contains: check.contains }
+                )
+              }
+            />
+          </label>
+        </>
+      )}
+    </>
+  );
+}
+function scenario(steps: WorkflowStep[]) {
+  return steps[0]?.kind === 'agent' ? steps[0].check : undefined;
+}
 export default function Studio({ path, initial }: { path: string; initial: Data }) {
   const [data, setData] = useState(initial),
     [editing, setEditing] = useState<Flow | null>(null),
@@ -83,6 +154,7 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
   const eligibleBots = data.bots.filter((bot) => bot.is_active && bot.allow_workflow_rag);
   const usedBots = new Set(steps.flatMap((step) => (step.kind === 'agent' ? [step.bot] : [])));
   const availableBots = eligibleBots.filter((bot) => !usedBots.has(bot.id));
+  const testing = !!scenario(steps);
 
   function edit(flow: Flow | null, copy = false) {
     setEditing(copy ? null : flow);
@@ -193,8 +265,47 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
         ))}
       </section>
       <section className="panel">
-        <h2>{editing ? 'Edit workflow' : 'New workflow'}</h2>
-        <p>Build a bounded sequence. Saving creates a paused version that must be reviewed.</p>
+        <h2>{testing ? 'Retrieval test' : editing ? 'Edit workflow' : 'New workflow'}</h2>
+        {testing ? (
+          <p>
+            Save a manual check against indexed documents without memories. Matching ignores case
+            and repeated whitespace. Each run uses workspace quota and may incur provider charges.
+          </p>
+        ) : (
+          <>
+            <p>Build a bounded sequence. Saving creates a paused version that must be reviewed.</p>
+            {!editing && (
+              <button
+                className="secondary"
+                disabled={busy || !eligibleBots.length}
+                onClick={() => {
+                  if (
+                    (name ||
+                      JSON.stringify(steps) !== JSON.stringify(empty) ||
+                      trigger !== 'manual') &&
+                    !confirm('Discard this unsaved workflow and start a retrieval test?')
+                  )
+                    return;
+                  edit(null);
+                  setSteps([
+                    {
+                      kind: 'agent',
+                      bot: eligibleBots[0]!.id,
+                      context: 'question',
+                      check: { kind: 'answered', question: '', contains: '' }
+                    },
+                    { kind: 'finish' }
+                  ]);
+                }}
+              >
+                New retrieval test
+              </button>
+            )}
+            {!editing && !eligibleBots.length && (
+              <p>Authorize an assistant above to create a retrieval test.</p>
+            )}
+          </>
+        )}
         <form
           className="stack"
           onSubmit={(event) => {
@@ -223,7 +334,7 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
           </label>
           <label>
             Trigger
-            <select value={trigger} onChange={(e) => setTrigger(e.target.value)}>
+            <select disabled={testing} value={trigger} onChange={(e) => setTrigger(e.target.value)}>
               <option value="manual">Manual</option>
               <option value="interval">Time interval</option>
               <option value="support.opened">Support ticket opened</option>
@@ -251,7 +362,7 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
                     <header className="workflow-node-heading">
                       <span>Step {index + 1}</span>
                       <strong>{labels[step.kind]}</strong>
-                      {step.kind !== 'finish' && (
+                      {!testing && step.kind !== 'finish' && (
                         <div className="workflow-node-actions">
                           <button
                             type="button"
@@ -309,21 +420,28 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
                             ))}
                           </select>
                         </label>
-                        <label>
-                          Context
-                          <select
-                            value={step.context}
-                            onChange={(event) =>
-                              updateStep(index, {
-                                ...step,
-                                context: event.target.value as 'question' | 'previous'
-                              })
-                            }
-                          >
-                            <option value="question">Original question</option>
-                            <option value="previous">Previous assistant result</option>
-                          </select>
-                        </label>
+                        {step.check ? (
+                          <TestFields
+                            check={step.check}
+                            change={(check) => updateStep(index, { ...step, check })}
+                          />
+                        ) : (
+                          <label>
+                            Context
+                            <select
+                              value={step.context}
+                              onChange={(event) =>
+                                updateStep(index, {
+                                  ...step,
+                                  context: event.target.value as 'question' | 'previous'
+                                })
+                              }
+                            >
+                              <option value="question">Original question</option>
+                              <option value="previous">Previous assistant result</option>
+                            </select>
+                          </label>
+                        )}
                       </div>
                     )}
                     {step.kind === 'branch' && (
@@ -382,45 +500,49 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
                 </li>
               ))}
             </ol>
-            <div className="workflow-add" aria-label="Add workflow step">
-              <button
-                type="button"
-                disabled={busy || steps.length >= 12}
-                onClick={() => addStep('agent')}
-              >
-                Add assistant
-              </button>
-              <button
-                type="button"
-                disabled={busy || steps.length >= 12}
-                onClick={() => addStep('branch')}
-              >
-                Add condition
-              </button>
-              <button
-                type="button"
-                disabled={busy || steps.length >= 12}
-                onClick={() => addStep('delay')}
-              >
-                Add wait
-              </button>
-              <button
-                type="button"
-                disabled={busy || steps.length >= 12}
-                onClick={() => addStep('approval')}
-              >
-                Add approval
-              </button>
-            </div>
-            <p className="workflow-hint">
-              Up to 12 steps; branch destinations must point forward. Assistants run once per
-              workflow and use the workspace’s configured quota.
-            </p>
+            {!testing && (
+              <>
+                <div className="workflow-add" aria-label="Add workflow step">
+                  <button
+                    type="button"
+                    disabled={busy || steps.length >= 12}
+                    onClick={() => addStep('agent')}
+                  >
+                    Add assistant
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || steps.length >= 12}
+                    onClick={() => addStep('branch')}
+                  >
+                    Add condition
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || steps.length >= 12}
+                    onClick={() => addStep('delay')}
+                  >
+                    Add wait
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || steps.length >= 12}
+                    onClick={() => addStep('approval')}
+                  >
+                    Add approval
+                  </button>
+                </div>
+                <p className="workflow-hint">
+                  Up to 12 steps; branch destinations must point forward. Assistants run once per
+                  workflow and use the workspace’s configured quota.
+                </p>
+              </>
+            )}
           </fieldset>
           <button disabled={busy || steps.length < 1 || steps.length > 12}>
             {busy ? 'Saving…' : 'Save paused version'}
           </button>
-          {editing && (
+          {(editing || testing) && (
             <button type="button" className="secondary" disabled={busy} onClick={() => edit(null)}>
               Cancel editing
             </button>
@@ -431,7 +553,7 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
         <h2>Workflows</h2>
         {!data.flows.length && <p>No workflows yet.</p>}
         {data.flows.map((flow) => (
-          <article key={flow.id} className="workflow-summary">
+          <article key={flow.id + '-' + flow.revision} className="workflow-summary">
             <h3>{flow.name}</h3>
             <p>
               {flow.state} · version {flow.revision}
@@ -472,20 +594,34 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
                 onSubmit={(event) => {
                   event.preventDefault();
                   const question = String(new FormData(event.currentTarget).get('question'));
-                  const payload = JSON.stringify([flow.id, question]);
+                  const payload = JSON.stringify([flow.id, flow.revision, question]);
                   if (request.current.payload !== payload)
                     request.current = { payload, id: crypto.randomUUID() };
                   void act(async () => {
-                    await send('run', { id: flow.id, question, requestId: request.current.id });
+                    await send('run', {
+                      id: flow.id,
+                      question,
+                      requestId: request.current.id,
+                      expectedRevision: flow.revision
+                    });
                     request.current.payload = '';
                   });
                 }}
               >
                 <label>
                   Task
-                  <input name="question" maxLength={2000} required />
+                  {scenario(flow.steps) ? (
+                    <textarea name="question" readOnly value={scenario(flow.steps)?.question} />
+                  ) : (
+                    <input name="question" maxLength={2000} required />
+                  )}
                 </label>
-                <button disabled={busy}>Queue run</button>
+                {scenario(flow.steps) && (
+                  <p>Uses workspace quota and may incur provider charges.</p>
+                )}
+                <button disabled={busy}>
+                  {scenario(flow.steps) ? 'Run retrieval test' : 'Queue run'}
+                </button>
               </form>
             )}
           </article>
@@ -536,6 +672,34 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
               </p>
             </div>
             {run.result?.answer && <p>{run.result.answer}</p>}
+            {run.history?.map(({ step, detail }) => {
+              const score = detail.evaluation;
+              if (!score) return null;
+              const target = score.expected;
+              return (
+                <div key={step}>
+                  <strong>Retrieval check {score.passed ? 'passed' : 'failed'}</strong>
+                  <p>{target.question}</p>
+                  <p>
+                    Expected {target.kind === 'answered' ? 'a sourced answer' : 'no context'} ·
+                    received {detail.status}
+                  </p>
+                  {target.kind === 'answered' && (
+                    <>
+                      <p>
+                        “{target.contains}” {score.answerMatched ? 'matched' : 'missing'}
+                      </p>
+                      {target.filename && (
+                        <p>
+                          {target.filename} ·{' '}
+                          {score.sourceRank ? 'rank ' + score.sourceRank : 'not retrieved'}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
             {run.history && (
               <details>
                 <summary>Execution history</summary>

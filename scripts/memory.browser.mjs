@@ -907,6 +907,55 @@ try {
   await clickControl('Archive');
   await clickControl('Restore as paused');
   await hasText('paused · version 1');
+  await navigate(new URL('/dashboard/workflows', app).href);
+  await clickControl('New retrieval test');
+  await hasText('Saved question');
+  const caseName = 'Acceptance retrieval ' + randomUUID().slice(0, 8);
+  await fill('form.stack input[maxlength="100"]', caseName);
+  await fill('[name=testPrompt]', 'How long is the return window?');
+  await fill('[name=expectedText]', '30 days');
+  await fill('[name=expectedSource]', 'returns.pdf');
+  await screenshot(1440, 1000, 'evaluation-1440.png', false, 'fieldset.workflow-builder');
+  await screenshot(768, 1024, 'evaluation-768.png', false, 'fieldset.workflow-builder');
+  await screenshot(390, 844, 'evaluation-390.png', true, 'fieldset.workflow-builder');
+  await clickControl('Save paused version');
+  await hasText(caseName);
+  await navigate(new URL('/dashboard/workflows', app).href);
+  await hasText(caseName);
+  const caseRow = `[...document.querySelectorAll('.workflow-summary')].find(x=>x.querySelector('h3')?.textContent===${JSON.stringify(caseName)})`;
+  await until(() =>
+    evaluate(
+      `(()=>{const b=[...${caseRow}.querySelectorAll('button')].find(b=>b.textContent.trim()==='Enable');if(!b)return false;b.click();return true})()`
+    )
+  );
+  await hasText('Run retrieval test');
+  assert.equal(
+    await evaluate(`${caseRow}.querySelector('textarea[readonly]')?.value`),
+    'How long is the return window?'
+  );
+  await clickControl('Run retrieval test');
+  await hasText('queued · step 1');
+  const checkDb = createDatabase(databaseUrl.href);
+  try {
+    await tickTenant(checkDb, tenantId, {
+      answer: async () => {
+        unexpectedCalls++;
+        throw Error('Expected approval before evaluation');
+      }
+    });
+    assert.equal(unexpectedCalls, 0);
+    await clickControl('Refresh status');
+    await hasText('Approve assistant call');
+    await until(() =>
+      evaluate(
+        "document.querySelector('#recent-executions blockquote')?.innerText==='How long is the return window?'"
+      )
+    );
+    await clickControl('Cancel run');
+    await until(() => evaluate("!document.querySelector('#recent-executions blockquote')"));
+  } finally {
+    await checkDb.close();
+  }
   await navigate(new URL('/dashboard/chatbots', app).href);
   await hasText('Create chatbot');
   await evaluate('window.confirm=()=>true');
@@ -959,6 +1008,9 @@ try {
         'memory-list-768.png',
         'memory-list-390.png',
         'workflow-1440.png',
+        'evaluation-1440.png',
+        'evaluation-768.png',
+        'evaluation-390.png',
         'workflow-768.png',
         'workflow-390.png',
         'workflow-execution-1440.png',

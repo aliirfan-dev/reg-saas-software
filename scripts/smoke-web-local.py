@@ -155,6 +155,12 @@ def main():
         runtime_database = "postgresql://rag_runtime:" + runtime_password + "@127.0.0.1:" + pgport + "/web_smoke"
         subprocess.run([pnpm,"run","db:migrate"],env={**env,"MIGRATION_DATABASE_URL":migration},check=True,
                        stdout=subprocess.DEVNULL)
+        # Exercise the one-shot entry point before any tests enqueue provider work.
+        subprocess.run([pnpm,"run","workflows:tick"],env={**safe,"NODE_ENV":"test",
+                       "APP_BASE_URL":"https://console.rag.test","API_BASE_URL":"https://api.rag.test",
+                       "DATABASE_URL":runtime_database,"CREDENTIAL_ENCRYPTION_KEY":test_encryption_key},
+                       check=True,timeout=60)
+        print("PASS workflow scheduler command on fresh disposable database.",flush=True)
         if os.environ.get("MEMORY_BROWSER_ONLY") != "1":
             test_filter = os.environ.get("SMOKE_TEST_FILE")
             test_command = [pnpm,"exec","vitest","run"] + ([test_filter] if test_filter else []) + ["--maxWorkers=1"]
