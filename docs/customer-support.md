@@ -47,6 +47,12 @@ A workspace owner can issue a referral code in **Workspace → Workspace referra
 
 ## Credential rollout
 
+Migration 045 binds email confirmations to the issuing login. Existing verified records remain verified. Request a fresh code for any outstanding legacy challenge. Owners can consent to SMS verification on /dashboard/workspace after saving an international business number. POST phone-verification/request accepts the current profile revision and explicit consent. POST phone-verification/confirm takes one six-digit code in the same authenticated session. Both require CSRF protection. The code expires after five minutes or five unsuccessful attempts. Any business profile revision invalidates earlier verification. Control of a business phone does not grant account recovery, membership or permission to link workspaces.
+
+The release API has no SMS adapter configured. Inject an approved MobileDelivery implementation through startApi only after configuring provider credentials, consent policy, sender verification, destination limits and spending safeguards. Keep codes and phone numbers out of logs. The disposable harness uses a loopback-only test capture channel. Drain verification traffic before upgrading. Avoid reverting to earlier binaries while any challenges are live.
+
+Owners can page through GET /v1/tenants/{tenantId}/workspace-activity?page=1 in Workspace. The projection returns only event names and UTC timestamps, with 20 entries per page. Setup entries rely on retained records. Deleted documents are excluded and offsets may shift when new events arrive.
+
 Run the migration job through 043 before enabling these endpoints. Existing credentials keep their scope and legacy lifetime. Inventory and rotate them before relying on expiry. During rollback, block external access and credential issuance on older API replicas because they ignore expiry. Keep the schema, audit trail and revocations intact. Never replay a consumed grant.
 
 Run the disposable upgrade check from the repository root with SMOKE_UPGRADE=1 and python scripts/smoke-web-local.py. It seeds a 039 credential, grant and queued webhook in a fresh temporary cluster and compares them after migration.

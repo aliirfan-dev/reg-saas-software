@@ -58,6 +58,13 @@ def port():
 
 def proxy(stack, ctx, target):
     class Relay(http.server.BaseHTTPRequestHandler):
+        def setup(self):
+            # Chrome may preconnect without sending a handshake. Keep that wait
+            # off the accept loop so parallel JS chunks can hydrate the page.
+            self.request.settimeout(15)
+            self.request.do_handshake()
+            super().setup()
+
         def log_message(self, *args):
             pass
 
@@ -108,7 +115,7 @@ def proxy(stack, ctx, target):
         do_GET = do_POST = do_PATCH = do_DELETE = forward
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
-    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     stack.callback(srv.server_close)
     stack.callback(srv.shutdown)
@@ -159,7 +166,7 @@ def main():
             historical = directory / "historical"
             historical.mkdir()
             baseline = int(os.environ.get("SMOKE_BASELINE","39"))
-            if baseline not in (39,43):
+            if baseline not in (39,43,44):
                 raise RuntimeError("Unsupported smoke baseline")
             for path in Path("packages/database/migrations").glob("*.sql"):
                 if int(path.name.split("_")[0]) <= baseline:

@@ -4,6 +4,7 @@ import { BusinessProfileForm } from './business-profile';
 import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
 import EmailVerification from './email-verification';
+import { MobileVerification, type MobileStatus } from './mobile-verification';
 import CustomerReference from './customer-reference';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
@@ -11,7 +12,7 @@ import { redirect } from 'next/navigation';
 export default async function Workspace({
   searchParams
 }: {
-  searchParams: Promise<{ tenant?: string; ref?: string }>;
+  searchParams: Promise<{ tenant?: string; ref?: string; activity?: string }>;
 }) {
   const cookie = (await cookies()).toString();
   const api = process.env.API_BASE_URL;
@@ -42,6 +43,20 @@ export default async function Workspace({
       })
     : null;
   const profile = profileResponse?.ok ? await profileResponse.json() : null;
+  const page = (await searchParams).activity ?? '1';
+  const activityResponse = isOwner
+    ? await fetch(
+        api + '/v1/tenants/' + tenantId + '/workspace-activity?page=' + encodeURIComponent(page),
+        { headers: { cookie }, cache: 'no-store' }
+      )
+    : null;
+  const activity: {
+    items: { event: string; at: string }[];
+    hasNext: boolean;
+    page: number;
+  } | null = activityResponse?.ok ? await activityResponse.json() : null;
+  const history = (n: number) =>
+    '/dashboard/workspace?tenant=' + tenantId + '&activity=' + n + '#history';
   const referralResponse = isOwner
     ? await fetch(api + '/v1/tenants/' + tenantId + '/referrals/summary', {
         headers: { cookie },
@@ -54,6 +69,7 @@ export default async function Workspace({
     documentCount: number;
     memberCount: number;
     emailVerifiedAt: string | null;
+    mobile?: MobileStatus;
     customerId: string;
     name: string;
     status: string;
@@ -106,6 +122,9 @@ export default async function Workspace({
       {profileResponse && !profileResponse.ok && (
         <p role="alert">Unable to load the business profile.</p>
       )}
+      {isOwner && data.mobile && (
+        <MobileVerification key={data.mobile.revision} tenant={tenantId} mobile={data.mobile} />
+      )}
       {referrals && (
         <Referrals
           tenant={tenantId}
@@ -114,6 +133,35 @@ export default async function Workspace({
         />
       )}
       {referralResponse && !referralResponse.ok && <p role="alert">Unable to load referrals.</p>}
+      {isOwner && (
+        <section id="history" className="panel">
+          <h2>Workspace history</h2>
+          <p>Setup, support, workflow and billing activity · UTC</p>
+          {!activity ? (
+            <p role="alert">
+              Activity unavailable. <Link href={history(1)}>Return to recent events</Link>
+            </p>
+          ) : (
+            <>
+              {!activity.items.length && <p>No activity on this page.</p>}
+              <ol className="stack">
+                {activity.items.map((item, index) => (
+                  <li key={index}>
+                    <time dateTime={item.at}>
+                      {new Date(item.at).toISOString().slice(0, 19).replace('T', ' ')}
+                    </time>{' '}
+                    · {item.event.replace(/[._-]/g, ' ')}
+                  </li>
+                ))}
+              </ol>
+              <nav className="actions" aria-label="Workspace history">
+                {activity.page > 1 && <Link href={history(activity.page - 1)}>Newer activity</Link>}
+                {activity.hasNext && <Link href={history(activity.page + 1)}>Older activity</Link>}
+              </nav>
+            </>
+          )}
+        </section>
+      )}
       <div className="grid">
         <article>
           <p>Chatbots</p>

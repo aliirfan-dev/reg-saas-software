@@ -290,7 +290,13 @@ try {
       evaluate(
         `(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.includes('Load more memories'));return !!b && Object.keys(b).some(k=>k.startsWith('__reactProps$') && typeof b[k]?.onClick==='function')})()`
       ),
-    'Pagination did not hydrate'
+    'Pagination did not hydrate',
+    async () => ({
+      errors: browserErrors.length,
+      state: await evaluate(
+        `({ready:document.readyState, rows:document.querySelectorAll('.memory-row').length, scripts:performance.getEntriesByType('resource').filter(e=>e.initiatorType==='script').length})`
+      )
+    })
   );
   await evaluate(
     'new Promise((resolve)=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'
@@ -1076,6 +1082,39 @@ try {
       await c.query(
         "INSERT INTO plans(name,billing_interval,amount_cents,currency) VALUES('Browser checkout fixture','monthly',1750,'USD')"
       );
+      const workspaceUrl = new URL('/dashboard/workspace', app).href;
+      await navigate(workspaceUrl);
+      await hasText('Business profile');
+      await evaluate(
+        "document.querySelector('details:has(input[name=contactPhone]) summary').click()"
+      );
+      await fill('input[name=contactPhone]', '+12025550101');
+      await clickControl('Save business profile');
+      await hasText('Send SMS code');
+      await c.query('LISTEN smoke_phone');
+      let sms;
+      c.once('notification', (m) => {
+        sms = JSON.parse(m.payload).code;
+      });
+      await evaluate("document.querySelector('input[name=smsConsent]').click()");
+      await clickControl('Send SMS code');
+      await hasText('Code sent.');
+      await until(() => !!sms, 'No fixture SMS');
+      await fill('input[name=smsCode]', sms);
+      await clickControl('Verify phone');
+      await hasText('Phone verified on');
+      await navigate(workspaceUrl);
+      await hasText('Phone verified on');
+      await hasText('workspace phone verified');
+      await hasText('customer profile updated');
+      for (const width of [1440, 768, 390])
+        await screenshot(
+          width,
+          width === 390 ? 844 : 1024,
+          'phone-' + width + '.png',
+          width === 390,
+          'details:has(input[name=contactPhone])'
+        );
       const billing = new URL('/dashboard/billing', app).href;
       await navigate(billing);
       await hasText('Compare plan capacity and pricing');
@@ -1125,6 +1164,19 @@ try {
       await navigate(billing);
       await hasText('settled');
       await hasText('active');
+      await hasText('Download receipt for invoice');
+      await navigate(workspaceUrl);
+      await hasText('checkout settled');
+      await hasText('payment recorded');
+      for (const width of [1440, 768, 390])
+        await screenshot(
+          width,
+          width === 390 ? 844 : 1024,
+          'history-' + width + '.png',
+          width === 390,
+          '#history'
+        );
+      await navigate(billing);
       await hasText('Download receipt for invoice');
       const receipt = await evaluate(
         "fetch(document.querySelector('a[download^=receipt]').href).then(r=>r.json())"
@@ -1231,7 +1283,17 @@ try {
       screenshots: [
         'capacity-1440.png',
         ...(process.env.SMOKE_SETTLEMENT_KEY
-          ? ['checkout-1440.png', 'checkout-768.png', 'checkout-390.png']
+          ? [
+              'checkout-1440.png',
+              'history-1440.png',
+              'history-768.png',
+              'history-390.png',
+              'checkout-768.png',
+              'checkout-390.png',
+              'phone-1440.png',
+              'phone-768.png',
+              'phone-390.png'
+            ]
           : []),
         'capacity-768.png',
         'capacity-390.png',

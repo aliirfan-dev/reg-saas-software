@@ -20,7 +20,8 @@ import { RagService } from './rag-service.js';
 import { ProviderRegistry } from '@rag/rag';
 
 import type { HostedGateway } from './billing/checkout.js';
-export async function startApi(checkout?: HostedGateway) {
+import type { MobileDelivery } from './phone-verification.js';
+export async function startApi(checkout?: HostedGateway, mobile?: MobileDelivery) {
   const config = loadConfig();
   const mail = createMailAdapter(config.NODE_ENV, config.APP_BASE_URL);
   const ops = loadOperations();
@@ -38,6 +39,7 @@ export async function startApi(checkout?: HostedGateway) {
   const providers = new ProviderRegistry();
   const documentQueue = config.QUEUE_URL ? new BullDocumentQueue(config.QUEUE_URL) : undefined;
   const services = {
+    ...(mobile ? { mobile } : {}),
     ...(checkout ? { checkout } : {}),
     auth: new AuthenticationService(database),
     memberships: new MembershipService(database),

@@ -19,9 +19,11 @@ import {
   type HostedGateway
 } from './billing/checkout.js';
 import { verifyWorkspaceEmail } from './email-verification.js';
+import { verifyPhone, type MobileDelivery } from './phone-verification.js';
 import { manageAgentAccess, verifiedAccount } from './agent-access.js';
 import { handleSupport } from './support.js';
 import { workspaceSummary } from './workspace-summary.js';
+import { workspaceActivity } from './workspace-activity.js';
 import {
   recordIssue,
   allocate,
@@ -82,6 +84,7 @@ function validWidgetOrigin(value: string) {
   }
 }
 type Services = {
+  mobile?: MobileDelivery;
   checkout?: HostedGateway;
   auth: AuthenticationService;
   memberships: MembershipService;
@@ -1485,6 +1488,24 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       })
     );
   }
+  const activity = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/workspace-activity$/);
+  if (activity && r.method === 'GET') {
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = activity[1]!;
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    const page = url.searchParams.get('page') ?? '1';
+    if (!/^[1-9]\d{0,4}$/.test(page)) return json({ error: 'INVALID_PAGE' }, 400);
+    if (await limited('workspace-activity:' + principal.userId, 60))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return json(
+      await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+        workspaceActivity(c, Number(page))
+      ),
+      200,
+      { 'cache-control': 'private, no-store' }
+    );
+  }
   const healthSummary = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/health-summary$/);
   if (healthSummary && r.method === 'GET') {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
@@ -1641,6 +1662,31 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       comparePlans(c, url.searchParams)
     );
   }
+  const phoneCheck = url.pathname.match(
+    /^\/v1\/tenants\/([^/]+)\/phone-verification\/(request|confirm)$/
+  );
+  if (phoneCheck && r.method === 'POST') {
+    if (!principal || !token) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = phoneCheck[1]!,
+      op = phoneCheck[2]!;
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (!s.mobile) return json({ error: 'SMS_UNAVAILABLE' }, 503);
+    if (
+      !(await s.limiter.allow('phone:' + op + ':' + principal.userId, op === 'request' ? 3 : 10)) ||
+      !(await s.limiter.allow('phone:' + op + ':' + tenantId, op === 'request' ? 4 : 15))
+    )
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return verifyPhone(
+      s.database,
+      { tenantId, userId: principal.userId },
+      s.mobile,
+      hashToken(token),
+      op,
+      body
+    );
+  }
   const emailCheck = url.pathname.match(
     /^\/v1\/tenants\/([^/]+)\/email-verification\/(request|confirm)$/
   );
@@ -1666,7 +1712,8 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       s.mail,
       origin,
       op,
-      body
+      body,
+      hashToken(token!)
     );
   }
   const access = url.pathname.match(
@@ -1735,12 +1782,33 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     const value = await s.database.withTenantScope(
       { tenantId: workspace[1], userId: principal.userId },
       async (c) => {
-        const workspace = await workspaceSummary(c);
-        if (!workspace) return null;
+        const workspaceId = workspace[1]!;
+        const summary = await workspaceSummary(c);
+        if (!summary) return null;
         const verification = await c.query(
           'SELECT v.verified_at FROM workspace_email_verification v JOIN users u ON u.id=v.user_id AND u.email=v.email WHERE v.tenant_id=app_tenant_id() AND v.user_id=app_user_id()'
         );
-        return { ...workspace, emailVerifiedAt: verification.rows[0]?.verified_at ?? null };
+        const contact =
+          principal.memberships.get(workspaceId) === 'client_owner'
+            ? (
+                await c.query(
+                  'SELECT p.revision,v.verified_at FROM customer_profiles p LEFT JOIN workspace_phone_verification v ON v.tenant_id=p.tenant_id AND v.user_id=app_user_id() AND v.profile_revision=p.revision WHERE p.tenant_id=app_tenant_id() AND p.contact_phone IS NOT NULL'
+                )
+              ).rows[0]
+            : null;
+        return {
+          ...summary,
+          emailVerifiedAt: verification.rows[0]?.verified_at ?? null,
+          ...(contact
+            ? {
+                mobile: {
+                  available: !!s.mobile,
+                  revision: contact.revision,
+                  verifiedAt: contact.verified_at
+                }
+              }
+            : {})
+        };
       }
     );
     return value ? json(value) : json({ error: 'NOT_FOUND' }, 404);

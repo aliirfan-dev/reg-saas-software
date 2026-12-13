@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 export type BusinessProfile = {
   business_name: string;
@@ -21,6 +22,7 @@ export function BusinessProfileForm({
   const [profile, setProfile] = useState(initial),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState('');
+  const router = useRouter();
   return (
     <details className="panel">
       <summary>Business profile</summary>
@@ -48,6 +50,7 @@ export function BusinessProfileForm({
             if (r.ok) {
               setProfile(await r.json());
               setNotice('Business profile saved.');
+              router.refresh();
             } else
               setNotice(
                 r.status === 409
