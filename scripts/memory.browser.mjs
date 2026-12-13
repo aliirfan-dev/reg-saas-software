@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHmac } from 'node:crypto';
 import dns from 'node:dns';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -1069,6 +1069,80 @@ try {
       width === 390,
       'form.stack'
     );
+  if (process.env.SMOKE_SETTLEMENT_KEY) {
+    const pool = new Pool({ connectionString: databaseUrl.href, max: 1 });
+    const c = await pool.connect();
+    try {
+      await c.query(
+        "INSERT INTO plans(name,billing_interval,amount_cents,currency) VALUES('Browser checkout fixture','monthly',1750,'USD')"
+      );
+      const billing = new URL('/dashboard/billing', app).href;
+      await navigate(billing);
+      await hasText('Compare plan capacity and pricing');
+      await evaluate("document.querySelector('details:has(input[name=currency]) summary').click()");
+      await fill('input[name=currency]', 'USD');
+      await clickControl('Compare plans');
+      await hasText('Browser checkout fixture');
+      await evaluate('window.confirm=()=>true');
+      await clickControl('Continue to checkout');
+      await until(
+        () => evaluate("location.hash==='#checkout-fixture'"),
+        'Hosted checkout redirect missing'
+      );
+      await navigate(billing);
+      await hasText('Checkout history');
+      await hasText('pending');
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId]);
+      const { rows } = await c.query(
+        "SELECT id FROM billing_checkouts WHERE tenant_id=app_tenant_id() AND state='pending'"
+      );
+      assert.equal(rows.length, 1);
+      assert.equal(
+        (await c.query('SELECT id FROM subscriptions WHERE tenant_id=app_tenant_id()')).rows.length,
+        0
+      );
+      await c.query('COMMIT');
+      const payload = JSON.stringify({
+        eventId: randomUUID(),
+        state: 'confirmed',
+        tenantId,
+        checkoutId: rows[0].id,
+        externalId: rows[0].id,
+        gateway: 'sandbox:smoke',
+        money: { currency: 'USD', minorUnits: 1750 }
+      });
+      const response = await fetch(api.origin + '/v1/billing/settlement', {
+        method: 'POST',
+        headers: {
+          signature: createHmac('sha256', process.env.SMOKE_SETTLEMENT_KEY)
+            .update(payload)
+            .digest('hex')
+        },
+        body: payload
+      });
+      assert.equal(response.status, 200);
+      await navigate(billing);
+      await hasText('settled');
+      await hasText('active');
+      await hasText('Download receipt for invoice');
+      const receipt = await evaluate(
+        "fetch(document.querySelector('a[download^=receipt]').href).then(r=>r.json())"
+      );
+      assert.equal(receipt.received_minor, 1750);
+      for (const width of [1440, 768, 390])
+        await screenshot(
+          width,
+          width === 390 ? 844 : 1024,
+          'checkout-' + width + '.png',
+          width === 390,
+          'section.panel:has(a[download^=receipt])'
+        );
+    } finally {
+      c.release(true);
+      await pool.end();
+    }
+  }
   // Separate disposable operator, never elevate the customer session.
   const adminPool = new Pool({ connectionString: databaseUrl.href, max: 1 });
   const operator = 'agent-operator-' + randomUUID() + '@example.invalid';
@@ -1156,6 +1230,9 @@ try {
         'verified persisted request, token, estimated cost, latency and failure metrics',
       screenshots: [
         'capacity-1440.png',
+        ...(process.env.SMOKE_SETTLEMENT_KEY
+          ? ['checkout-1440.png', 'checkout-768.png', 'checkout-390.png']
+          : []),
         'capacity-768.png',
         'capacity-390.png',
         'rotation-1440.png',

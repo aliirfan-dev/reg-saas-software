@@ -5,6 +5,7 @@ const resources = ['chatbots', 'documents', 'storageBytes', 'requests', 'tokens'
 type Resource = (typeof resources)[number];
 type Limits = Partial<Record<Resource, number>>;
 type Offer = {
+  revision: number;
   id: string;
   name: string;
   amount_cents: number;
@@ -45,7 +46,7 @@ export async function comparePlans(c: ScopedClient, params: URLSearchParams) {
     );
   const offers = (
     await c.query<Offer>(
-      'SELECT id,name,amount_cents,billing_interval,currency,limits FROM plans WHERE is_active AND billing_interval=$1 AND currency=$2 ORDER BY amount_cents,name,id',
+      'SELECT id,name,amount_cents,billing_interval,currency,limits,(SELECT max(revision) FROM plan_terms WHERE plan_id=plans.id) AS revision FROM plans WHERE is_active AND billing_interval=$1 AND currency=$2 ORDER BY amount_cents,name,id',
       [interval, currency]
     )
   ).rows;
@@ -57,6 +58,7 @@ export async function comparePlans(c: ScopedClient, params: URLSearchParams) {
     subscription.billing_interval === interval
       ? {
           id: subscription.plan_id,
+          revision: subscription.revision,
           name: subscription.plan_name,
           amount_cents: subscription.amount_cents,
           billing_interval: interval!,
@@ -75,7 +77,17 @@ export async function comparePlans(c: ScopedClient, params: URLSearchParams) {
       currentFits,
       recommendation: keep ? current : (available ?? null),
       decision: keep ? 'keep_current' : available ? 'eligible_plan' : 'no_match',
-      offers: offers.map((o) => ({ ...o, fits: fits(o) }))
+      offers: offers.map((o) => ({
+        ...o,
+        fits: fits(o),
+        shortfalls: resources.filter(
+          (k) =>
+            o.limits[k] !== undefined &&
+            (!Number.isSafeInteger(o.limits[k]) ||
+              BigInt(o.limits[k]!) < BigInt(measured[k]) ||
+              o.limits[k]! < (requirements[k] ?? 0))
+        )
+      }))
     },
     { headers: { 'cache-control': 'private, no-store' } }
   );

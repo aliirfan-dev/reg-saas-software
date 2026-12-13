@@ -5,6 +5,16 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 
 type Billing = {
+  checkoutEnabled: boolean;
+  checkouts: {
+    id: string;
+    state: string;
+    created_at: string;
+    name: string;
+    currency: string;
+    amount_cents: number;
+    invoice_id: string | null;
+  }[];
   hasNext: boolean;
   subscription: {
     status: string;
@@ -194,7 +204,29 @@ export default async function Billing({
         {page > 1 && <Link href={'?page=' + (page - 1)}>Previous page</Link>}{' '}
         {billing.hasNext && <Link href={'?page=' + (page + 1)}>Next page</Link>}
       </nav>
-      <PlanComparison tenant={tenantId} currency={billing.subscription?.currency ?? null} />
+      {!!billing.checkouts.length && (
+        <section className="panel">
+          <h2>Checkout history</h2>
+          {billing.checkouts.map((row) => (
+            <article key={row.id}>
+              <strong>{row.name}</strong> · {row.currency} {row.amount_cents} minor units ·{' '}
+              {row.state}
+              <p>
+                {new Date(row.created_at).toISOString()}{' '}
+                {row.invoice_id ? ' · Invoice ' + row.invoice_id : ''}
+              </p>
+              {row.state === 'review' && (
+                <p>Contact support with reference {row.id}. Do not pay again.</p>
+              )}
+            </article>
+          ))}
+        </section>
+      )}
+      <PlanComparison
+        enabled={billing.checkoutEnabled}
+        tenant={tenantId}
+        currency={billing.subscription?.currency ?? null}
+      />
     </main>
   );
 }

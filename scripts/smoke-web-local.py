@@ -158,8 +158,11 @@ def main():
             # Only the freshly created tmpfs cluster above can be targeted.
             historical = directory / "historical"
             historical.mkdir()
+            baseline = int(os.environ.get("SMOKE_BASELINE","39"))
+            if baseline not in (39,43):
+                raise RuntimeError("Unsupported smoke baseline")
             for path in Path("packages/database/migrations").glob("*.sql"):
-                if int(path.name.split("_")[0]) <= 39:
+                if int(path.name.split("_")[0]) <= baseline:
                     (historical / path.name).write_bytes(path.read_bytes())
             subprocess.run(["node", "--import", "tsx", "--input-type=module", "-e",
                             "import {runMigrations} from './packages/database/src/migration-runner.ts'; await runMigrations(process.env.MIGRATION_DATABASE_URL,process.argv[1])",
@@ -182,14 +185,17 @@ def main():
                 FROM support_agents a JOIN support_grants g ON g.agent_id=a.id
                 JOIN webhook_subscriptions s ON s.tenant_id=a.tenant_id JOIN webhook_deliveries d ON d.subscription_id=s.id"""
             before = query(snapshot)
-            if len(before) != 32 or query("SELECT count(*) FROM schema_migrations") != "39":
+            if len(before) != 32 or query("SELECT count(*) FROM schema_migrations") != str(baseline):
                 raise RuntimeError("Missing upgrade fixture")
         subprocess.run([pnpm,"run","db:migrate"],env={**env,"MIGRATION_DATABASE_URL":migration},check=True,
                        stdout=subprocess.DEVNULL)
         if upgrade:
-            if query(snapshot+" WHERE a.expires_at IS NULL AND a.replaces_id IS NULL") != before:
+            expiry = "IS NULL" if baseline==39 else "=a.created_at+interval '1 hour'"
+            if query(snapshot+" WHERE a.expires_at "+expiry+" AND a.replaces_id IS NULL") != before:
                 raise RuntimeError("Upgrade changed an existing credential, grant or queued delivery")
-            print("PASS migration 039 to current, original scope, lifetime, grant and queued webhook preserved.")
+            if query("SELECT count(*) FROM schema_migrations") != str(len(list(Path("packages/database/migrations").glob("*.sql")))):
+                raise RuntimeError("Incomplete migration ledger")
+            print(f"PASS migration {baseline:03} to current, original scope, lifetime, grant and queued webhook preserved.")
             return
         # Exercise the one-shot entry point before any tests enqueue provider work.
         subprocess.run([pnpm,"run","workflows:tick"],env={**safe,"NODE_ENV":"test",
@@ -223,7 +229,8 @@ def main():
             stack.callback(stop)
             return p
         base = {"APP_BASE_URL":console,"API_BASE_URL":api}
-        start(["node","--import","tsx","apps/api/src/server.ts"],{**env,**base,"NODE_ENV":"development",
+        settlement = {"SMOKE_SETTLEMENT_KEY": secrets.token_hex(32)} if os.environ.get("SMOKE_CHECKOUT")=="1" else {}
+        start(["node","--import","tsx","scripts/checkout-smoke.mjs" if settlement else "apps/api/src/server.ts"],{**env,**base,**settlement,"NODE_ENV":"development",
               "CREDENTIAL_ENCRYPTION_KEY":test_encryption_key,
               "API_BIND_HOST":"127.0.0.1","API_PORT":str(apiport),"STORAGE_DRIVER":"local",
               "MAIL_DRIVER":"development","LOCAL_STORAGE_PATH":str(directory/"storage"),
@@ -268,7 +275,7 @@ def main():
         subprocess.run(["node", "scripts/mcp.browser.mjs"], env={**safe, **base, "NODE_EXTRA_CA_CERTS": str(pem), "MCP_BROWSER_SMOKE": "1"}, check=True)
         screenshot_dir = Path(os.environ.get("MEMORY_ACCEPTANCE_SCREENSHOTS",
                            str(Path.home() / "Documents" / "Codex" / ("memory-acceptance-" + release[:12]))))
-        subprocess.run(["node", "--import", "tsx", "scripts/memory.browser.mjs"], env={**safe, **base,
+        subprocess.run(["node", "--import", "tsx", "scripts/memory.browser.mjs"], env={**safe, **base, **settlement,
                        "NODE_EXTRA_CA_CERTS": str(pem), "MEMORY_BROWSER_SMOKE": "1",
                        "MEMORY_SMOKE_DATABASE_URL": runtime_database,
                        "MEMORY_ACCEPTANCE_SCREENSHOTS": str(screenshot_dir)}, check=True)

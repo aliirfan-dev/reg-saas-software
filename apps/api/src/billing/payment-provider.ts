@@ -29,6 +29,16 @@ export async function consumeVerifiedEvent(
   apply: (event: Awaited<ReturnType<PaymentProvider['verifyWebhook']>>) => Promise<void>
 ) {
   const event = await adapter.verifyWebhook(raw, headers);
+  return recordVerifiedEvent(c, provider, event, raw, apply);
+}
+
+export async function recordVerifiedEvent<T extends { eventId: string; externalId: string }>(
+  c: ScopedClient,
+  provider: string,
+  event: T,
+  raw: Uint8Array,
+  apply: (event: T) => Promise<void>
+) {
   if (!event.eventId || !event.externalId) throw new Error('Invalid verified payment event');
   const digest = createHash('sha256').update(raw).digest('hex');
   const inserted = await c.query(

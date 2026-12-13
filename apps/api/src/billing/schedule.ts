@@ -1,8 +1,15 @@
 import type { Database } from '@rag/database';
 import { changeTerm } from './manual.js';
+import { gatewayId, processCheckout, type HostedGateway } from './checkout.js';
 
 // One bounded transaction per tenant. Tenant writes use the same tenant-row lock as the API.
-export async function processBillingSchedule(db: Database, noticeDays: number) {
+export async function processBillingSchedule(
+  db: Database,
+  noticeDays: number,
+  checkout?: HostedGateway
+) {
+  const gateway = gatewayId(checkout, process.env.NODE_ENV === 'production');
+  if (checkout && !gateway) throw new Error('Billing gateway environment mismatch');
   if (!Number.isInteger(noticeDays) || noticeDays < 0 || noticeDays > 366)
     throw new Error('Invalid billing notice window');
   let cursor: string | null = null,
@@ -15,6 +22,18 @@ export async function processBillingSchedule(db: Database, noticeDays: number) {
     );
     if (!page.rows.length) break;
     for (const { id } of page.rows) {
+      if (checkout && gateway) {
+        const due = await db.withTransaction(async (c) => {
+          await c.query("SELECT set_config('app.tenant_id',$1,true)", [id]);
+          return (
+            await c.query(
+              "SELECT id FROM billing_checkouts WHERE tenant_id=app_tenant_id() AND gateway=$1 AND state IN ('creating','pending') AND next_at<=clock_timestamp()",
+              [gateway]
+            )
+          ).rows[0];
+        });
+        if (due && !(await processCheckout(db, id, due.id, checkout, gateway)).ok) conflicts++;
+      }
       await db.withTransaction(async (c) => {
         await c.query("SELECT set_config('app.tenant_id',$1,true)", [id]);
         if (

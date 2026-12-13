@@ -79,7 +79,8 @@ describe('Super Admin tenant directory and audit history', () => {
     token = adminToken,
     csrf = 'bill',
     ip: string = marker,
-    key?: string
+    key?: string,
+    limiter = services.limiter
   ) =>
     handleApiRequest(
       new Request('http://localhost/v1/admin/' + path, {
@@ -92,7 +93,7 @@ describe('Super Admin tenant directory and audit history', () => {
         },
         body: JSON.stringify(body)
       }),
-      services
+      { ...services, limiter }
     );
   beforeAll(async () => {
     const password = randomUUID();
@@ -444,24 +445,28 @@ describe('Super Admin tenant directory and audit history', () => {
     expect(events.filter((r: { target_id: string }) => r.target_id === invoice.id)).toHaveLength(1);
   });
   it('separates exhausted billing write limits from invalid CSRF on every write path', async () => {
-    const ip = randomUUID();
-    for (const group of ['admin-plan', 'admin-billing'])
-      for (let i = 0; i < 20; i++)
-        expect(await services.limiter.allow(group + ':' + ip, 20)).toBe(true);
-    for (const [path, method] of [
-      ['plans', 'POST'],
-      ['plans/' + a, 'PATCH'],
-      ['tenants/' + b + '/subscription', 'POST'],
-      ['tenants/' + b + '/invoices', 'POST'],
-      ['tenants/' + b + '/invoices/' + a + '/payments', 'POST']
-    ] as const) {
-      const hostile = await write(path, {}, method, adminToken, 'wrong', ip);
-      expect(hostile.status).toBe(403);
-      expect(await hostile.json()).toEqual({ error: 'CSRF_INVALID' });
-      const limited = await write(path, {}, method, adminToken, 'bill', ip);
-      expect(limited.status).toBe(429);
-      expect(await limited.json()).toEqual({ error: 'RATE_LIMITED' });
-    }
+    // PostgreSQL now() is transaction-stable. Keep all limiter calls in one real
+    // window even when the wall clock crosses a minute during the requests.
+    await db.withTransaction(async (client) => {
+      const limiter = new PostgresRateLimiter({ ...db, query: client.query.bind(client) });
+      const ip = randomUUID();
+      for (const group of ['admin-plan', 'admin-billing'])
+        for (let i = 0; i < 20; i++) expect(await limiter.allow(group + ':' + ip, 20)).toBe(true);
+      for (const [path, method] of [
+        ['plans', 'POST'],
+        ['plans/' + a, 'PATCH'],
+        ['tenants/' + b + '/subscription', 'POST'],
+        ['tenants/' + b + '/invoices', 'POST'],
+        ['tenants/' + b + '/invoices/' + a + '/payments', 'POST']
+      ] as const) {
+        const hostile = await write(path, {}, method, adminToken, 'wrong', ip, undefined, limiter);
+        expect(hostile.status).toBe(403);
+        expect(await hostile.json()).toEqual({ error: 'CSRF_INVALID' });
+        const limited = await write(path, {}, method, adminToken, 'bill', ip, undefined, limiter);
+        expect(limited.status).toBe(429);
+        expect(await limited.json()).toEqual({ error: 'RATE_LIMITED' });
+      }
+    });
   });
   it('pins assigned terms and snapshots invoice lines, allocates partial payments and credits exactly once', async () => {
     const { tenant, scope, plan, send } = await financialFixture();

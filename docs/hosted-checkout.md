@@ -1,0 +1,19 @@
+# Hosted checkout integration contract
+
+Implementation status is IN_PROGRESS. No processor is selected. The standard API and scheduler have no gateway, direct creation returns 503, and no checkout button is offered. The local smoke fixture runs only against a fresh web_smoke database and uses a per-run signing key. It handles no cards and is never a release entrypoint.
+
+## Initial purchase
+
+The owner compares active plans in /dashboard/billing using GET /v1/tenants/{tenantId}/plan-comparison?currency=USD&interval=monthly. Offers include the current revision and any shortfalls. POST /v1/tenants/{tenantId}/billing/checkout accepts only planId, revision and commandId (two UUIDs and a positive integer revision). Supply the current session, CSRF proof and one stable commandId per purchase. The server controls amount, currency, interval and tenant. A stale price or conflicting term returns 409. Pending creation can return 202. A successful 200 response can include a temporary hosted HTTPS url. Never log or cache that response. Returning from the hosted page confers no entitlement. GET /v1/tenants/{tenantId}/billing includes owner-only checkout history and settled invoice IDs. Receipts use the existing invoice allocation ledger.
+
+## Adapter boundary
+
+Inject a server-only HostedGateway into startApi and processBillingSchedule for the same environment and merchant. Account is a nonsecret unique alias including the processor and merchant, with separate sandbox and live namespaces. Never reuse an alias after changing accounts. The production process accepts live only. Set one exact trusted HTTPS checkout origin. A provider adapter must enforce provider-specific signature, timestamp, merchant, environment and final captured-payment checks against the unmodified bytes of POST /v1/billing/settlement. Resolve the immutable checkoutId and tenantId from authenticated provider metadata. Normalize only final captured funds to confirmed. A provider session is not evidence of capture. Require an immutable external ID, stable delivery event IDs and idempotent creation by checkout UUID, including retrieval of an existing session after an ambiguous response. Reject providers unable to uphold these bindings. Respect the supplied abort signal. Never pass raw card details to the API.
+
+Run the billing scheduler with that adapter for creation retries after a one-minute lease and reconciliation of pending orders after five minutes. The ordinary billing:tick CLI has no processor wired until selection. Reconciliation must use provider-side authoritative status. A verified capture creates one paid invoice, payment and active fixed term in a tenant-locked transaction. No automatic collection for a second term. Conflicting callbacks must be reconciled with the processor. Review checkout.review audit records and unresolved pending orders before accepting another purchase. A late success after decline, lost ownership, suspension or a concurrent agreement cannot grant service. Reconcile those funds manually with authorized finance staff. Do not retry by initiating another charge.
+
+## Release and verification
+
+Apply 044 after 043 before upgrading any reader. For rollback pause new checkout, drain callbacks and reconcile pending processor objects before reverting binaries. Preserve commands, provider events, payments and audit records. The migration adds a tenant-scoped table without altering existing invoice amounts.
+
+Run pnpm --filter @rag/web build then python scripts/smoke-web-local.py with SMOKE_CHECKOUT=1. The harness exercises the real checkout, invoice, payment, entitlement and history code with local signed fixtures. SMOKE_TEST_ONLY=1 runs the isolated suite. Run SMOKE_UPGRADE=1 separately with SMOKE_BASELINE=39 and 43. Real provider selection, sandbox acceptance, recurring collection, proration, refunds, reconciliation operations and commercial policy approval remain outstanding.

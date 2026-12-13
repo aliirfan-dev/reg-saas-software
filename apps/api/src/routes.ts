@@ -12,6 +12,12 @@ import { customerProfile } from './customer-profile.js';
 import { agentRevisions } from './agent-revisions.js';
 import { chatbotDiagnostics } from './chatbot-diagnostics.js';
 import { comparePlans } from './billing/recommendations.js';
+import {
+  gatewayId,
+  openCheckout,
+  receiveCheckout,
+  type HostedGateway
+} from './billing/checkout.js';
 import { verifyWorkspaceEmail } from './email-verification.js';
 import { manageAgentAccess, verifiedAccount } from './agent-access.js';
 import { handleSupport } from './support.js';
@@ -76,6 +82,7 @@ function validWidgetOrigin(value: string) {
   }
 }
 type Services = {
+  checkout?: HostedGateway;
   auth: AuthenticationService;
   memberships: MembershipService;
   limiter: PostgresRateLimiter;
@@ -189,6 +196,18 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     originHeader !== s.config.APP_BASE_URL
   )
     return json({ error: 'ORIGIN_FORBIDDEN' }, 403);
+  const gateway = gatewayId(
+    s.checkout,
+    s.config?.NODE_ENV === 'production' || process.env.NODE_ENV === 'production'
+  );
+  if (url.pathname === '/v1/billing/settlement' && r.method === 'POST') {
+    if (!gateway || !s.checkout) return json({ error: 'CHECKOUT_UNAVAILABLE' }, 503);
+    if (
+      !(await s.limiter.allow('settlement:' + (r.headers.get('x-forwarded-for') ?? 'local'), 120))
+    )
+      return json({ error: 'RATE_LIMITED' }, 429);
+    return receiveCheckout(s.database, s.checkout, gateway, r);
+  }
   let body: unknown = {};
   if (
     !['GET', 'HEAD'].includes(r.method) &&
@@ -526,6 +545,24 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   }
   const token = cookieValue(r.headers.get('cookie') ?? undefined);
   const principal = token ? await s.auth.principal(token) : null;
+  const checkout = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/billing\/checkout$/);
+  if (checkout) {
+    const tenantId = checkout[1]!;
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('checkout:' + tenantId, 12)) return json({ error: 'RATE_LIMITED' }, 429);
+    if (!gateway || !s.checkout) return json({ error: 'CHECKOUT_UNAVAILABLE' }, 503);
+    return openCheckout(
+      s.database,
+      { tenantId, userId: principal.userId },
+      s.checkout,
+      gateway,
+      body
+    );
+  }
   const mcpManage = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/mcp(?:\/(revoke))?$/);
   if (mcpManage) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
@@ -1422,10 +1459,25 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
            (n.kind='renewal_due' AND EXISTS(SELECT FROM subscriptions s WHERE s.tenant_id=n.tenant_id AND s.id=n.target_id AND s.ends_at>now() AND s.renew_manually_billed AND NOT s.cancel_at_end)))
           ORDER BY n.created_at DESC,n.kind,n.target_id LIMIT 50`
         );
+        const checkouts =
+          principal.memberships.get(tenantId) === 'client_owner'
+            ? (
+                await c.query(
+                  'SELECT b.id,b.state,b.created_at,b.invoice_id,t.name,t.currency,t.amount_cents FROM billing_checkouts b JOIN plan_terms t ON (b.plan_id,b.revision)=(t.plan_id,t.revision) WHERE b.tenant_id=app_tenant_id() ORDER BY b.created_at DESC,b.id LIMIT 51 OFFSET $1',
+                  [offset]
+                )
+              ).rows
+            : [];
         return {
           subscription,
+          checkoutEnabled:
+            !!gateway &&
+            principal.memberships.get(tenantId) === 'client_owner' &&
+            !upcoming.rows.length &&
+            (!subscription || ['cancelled', 'expired'].includes(subscription.status)),
+          checkouts: checkouts.slice(0, 50),
           invoices: invoices.rows.slice(0, 50),
-          hasNext: invoices.rows.length > 50 || payments.rows.length > 50,
+          hasNext: invoices.rows.length > 50 || payments.rows.length > 50 || checkouts.length > 50,
           payments: payments.rows.slice(0, 50),
           upcoming: upcoming.rows[0] ?? null,
           notices: notices.rows

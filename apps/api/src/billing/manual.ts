@@ -59,7 +59,7 @@ async function audit(
 
 export async function allocate(
   c: ScopedClient,
-  user: string,
+  user: string | null,
   id: string,
   amount: number,
   reference: string | undefined,

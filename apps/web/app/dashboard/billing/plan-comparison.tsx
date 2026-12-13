@@ -7,6 +7,8 @@ type Result = {
   recommendation: { name: string } | null;
   offers: {
     id: string;
+    revision: number;
+    shortfalls: string[];
     name: string;
     amount_cents: number;
     currency: string;
@@ -15,12 +17,58 @@ type Result = {
   }[];
 };
 export default function PlanComparison({
+  enabled,
   tenant,
   currency
 }: {
+  enabled: boolean;
   tenant: string;
   currency: string | null;
 }) {
+  async function checkout(offer: Result['offers'][number]) {
+    if (
+      busy ||
+      !window.confirm(
+        'Open secure checkout for one ' +
+          offer.billing_interval +
+          ' term of ' +
+          offer.name +
+          ' at ' +
+          offer.currency +
+          ' ' +
+          offer.amount_cents +
+          ' minor units?'
+      )
+    )
+      return;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await tenantFetch('/api/tenants/' + tenant + '/billing/checkout', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          commandId: crypto.randomUUID(),
+          planId: offer.id,
+          revision: offer.revision
+        })
+      });
+      const data = await response.json();
+      if (response.ok && data.url && new URL(data.url).protocol === 'https:') {
+        window.location.assign(data.url);
+        return;
+      }
+      setError(
+        data.error === 'OFFER_CHANGED'
+          ? 'Pricing changed. Compare plans again.'
+          : 'Check checkout history before trying again. Contact support if the payment is unresolved.'
+      );
+    } catch {
+      setError('Checkout confirmation unavailable. Reload billing to check your status.');
+    } finally {
+      setBusy(false);
+    }
+  }
   const [result, setResult] = useState<Result | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -109,7 +157,14 @@ export default function PlanComparison({
             {result.offers.map((o) => (
               <li key={o.id}>
                 {o.name} · {o.currency} {o.amount_cents} minor units · {o.billing_interval} ·{' '}
-                {o.fits ? 'Meets requirements' : 'Below required capacity'}
+                {o.fits
+                  ? 'Meets requirements'
+                  : 'Below required capacity for ' + o.shortfalls.join(', ')}
+                {enabled && o.fits && o.amount_cents > 0 && (
+                  <button disabled={busy} type="button" onClick={() => void checkout(o)}>
+                    Continue to checkout
+                  </button>
+                )}
               </li>
             ))}
           </ul>
