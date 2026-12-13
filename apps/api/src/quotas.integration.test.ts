@@ -1,4 +1,5 @@
 import { meteredProviderCall, TokenBudgetExceeded } from './token-budget.js';
+import { capacitySummary } from './customer-health.js';
 import { requestContext, providerUsage, loadOperations } from './operations.js';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { mkdtemp, rmdir } from 'node:fs/promises';
@@ -159,6 +160,26 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
     return { scope, post, ask, providerHttp, botId };
   }
 
+  it('reports resource headroom using the billing period and outstanding reservations', async () => {
+    const f = await fixture(
+      { tokens: 100, requests: 5, chatbots: 2, documents: 3, storageBytes: 20 },
+      true
+    );
+    const result = await db.withTenantScope(f.scope, async (c) => {
+      await c.query(
+        "INSERT INTO token_reservations(tenant_id,reserved_tokens,created_at) VALUES(app_tenant_id(),35,now()),(app_tenant_id(),100,now()-interval '3 hours')"
+      );
+      return capacitySummary(c);
+    });
+    expect(result.reservedTokens).toBe('35');
+    expect(result.resources).toEqual([
+      { resource: 'chatbots', used: '1', limit: 2, remaining: '1' },
+      { resource: 'documents', used: '1', limit: 3, remaining: '2' },
+      { resource: 'storageBytes', used: '1', limit: 20, remaining: '19' },
+      { resource: 'requests', used: '1', limit: 5, remaining: '4' },
+      { resource: 'tokens', used: '35', limit: 100, remaining: '65' }
+    ]);
+  });
   it('withholds an unrelated weak positive Gemini match before calling the chat model', async () => {
     const f = await fixture({}, true);
     await db.withTenantScope(f.scope, async (c) => {

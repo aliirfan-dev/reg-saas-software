@@ -1,5 +1,47 @@
 import type { ScopedClient } from '@rag/database';
 import { getEntitlement } from './billing/entitlements.js';
+import { periodConsumption } from './token-budget.js';
+
+export async function capacitySummary(c: ScopedClient) {
+  const at = (await c.query('SELECT statement_timestamp()::text AS at')).rows[0]!.at;
+  const { subscription, allowed } = await getEntitlement(c, at);
+  const period = subscription ? await periodConsumption(c, subscription.id, at) : null;
+  const inventory = (
+    await c.query(`SELECT (SELECT count(*) FROM chatbots WHERE tenant_id=app_tenant_id()) AS chatbots,
+ count(*) AS documents,coalesce(sum(byte_size),0)::text AS "storageBytes" FROM documents WHERE tenant_id=app_tenant_id() AND deleted_at IS NULL`)
+  ).rows[0]!;
+  const measured: Record<string, string | null> = {
+    ...inventory,
+    requests: period?.requests ?? null,
+    tokens: period?.used ?? null
+  };
+  const resources = ['chatbots', 'documents', 'storageBytes', 'requests', 'tokens'].map(
+    (resource) => {
+      const used = measured[resource] ?? null;
+      const configured = subscription?.limits?.[resource];
+      const limit = Number.isSafeInteger(configured) && configured >= 0 ? configured : null;
+      const available = used !== null && limit !== null ? BigInt(limit) - BigInt(used) : null;
+      return {
+        resource,
+        used,
+        limit,
+        remaining: !allowed
+          ? '0'
+          : available === null
+            ? null
+            : String(available > 0n ? available : 0n)
+      };
+    }
+  );
+  return {
+    allowed,
+    asOf: at,
+    periodStart: period?.start ?? null,
+    periodEnd: subscription?.ends_at ?? null,
+    reservedTokens: period?.reserved ?? null,
+    resources
+  };
+}
 
 export async function customerHealth(c: ScopedClient) {
   const asOf = (await c.query<{ at: string }>('SELECT statement_timestamp()::text AS at')).rows[0]!

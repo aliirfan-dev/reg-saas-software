@@ -2,7 +2,22 @@ import { getEntitlement } from './billing/entitlements.js';
 import { ProviderError } from '@rag/rag';
 import { modelPricing } from './model-pricing.js';
 import { requestContext } from './operations.js';
-import type { Database, TenantScope } from '@rag/database';
+import type { Database, TenantScope, ScopedClient } from '@rag/database';
+
+export async function periodConsumption(c: ScopedClient, id: string, at: string) {
+  return (
+    await c.query<{ used: string; requests: string; start: string; reserved: string }>(
+      `SELECT period.start::text,
+    (SELECT coalesce(sum(input_tokens::bigint+output_tokens),0) FROM usage_records WHERE tenant_id=app_tenant_id() AND created_at>=period.start)
+    + (SELECT coalesce(sum(reserved_tokens),0) FROM token_reservations WHERE tenant_id=app_tenant_id() AND created_at>=period.start) AS used,
+    (SELECT coalesce(sum(reserved_tokens),0)::text FROM token_reservations WHERE tenant_id=app_tenant_id() AND created_at>=period.start) AS reserved,
+    (SELECT count(*) FROM usage_records WHERE tenant_id=app_tenant_id() AND created_at>=period.start)
+    + (SELECT count(*) FROM token_reservations h WHERE h.tenant_id=app_tenant_id() AND h.created_at>=period.start AND NOT EXISTS (SELECT 1 FROM usage_records u WHERE u.tenant_id=h.tenant_id AND u.id=h.id)) AS requests
+    FROM (SELECT coalesce(s.starts_at,date_trunc('month',$2::timestamptz)) AS start FROM subscriptions s WHERE s.tenant_id=app_tenant_id() AND s.id=$1) period`,
+      [id, at]
+    )
+  ).rows[0]!;
+}
 
 export class TokenBudgetExceeded extends Error {
   constructor() {
@@ -45,18 +60,10 @@ export async function meteredProviderCall<T extends { inputTokens: number; outpu
       return { id: null, remaining: Infinity, authorizedAt };
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0))
       throw new TokenBudgetExceeded();
-    const totals = await c.query(
-      `SELECT
-      (SELECT coalesce(sum(input_tokens::bigint+output_tokens),0) FROM usage_records WHERE tenant_id=app_tenant_id() AND created_at>=period.start)
-    + (SELECT coalesce(sum(reserved_tokens),0) FROM token_reservations WHERE tenant_id=app_tenant_id() AND created_at>=period.start) AS used,
-   (SELECT count(*) FROM usage_records WHERE tenant_id=app_tenant_id() AND created_at>=period.start)
-    + (SELECT count(*) FROM token_reservations h WHERE h.tenant_id=app_tenant_id() AND h.created_at>=period.start AND NOT EXISTS (SELECT 1 FROM usage_records u WHERE u.tenant_id=h.tenant_id AND u.id=h.id)) AS requests
-    FROM (SELECT coalesce(s.starts_at,date_trunc('month',$2::timestamptz)) AS start FROM subscriptions s WHERE s.tenant_id=app_tenant_id() AND s.id=$1) period`,
-      [plan.id, authorizedAt]
-    );
-    if (requestLimit !== undefined && Number(totals.rows[0]!.requests) >= requestLimit)
+    const totals = await periodConsumption(c, plan.id, authorizedAt);
+    if (requestLimit !== undefined && Number(totals.requests) >= requestLimit)
       throw new TokenBudgetExceeded();
-    const remaining = (limit ?? Infinity) - Number(totals.rows[0]!.used);
+    const remaining = (limit ?? Infinity) - Number(totals.used);
     if (remaining < inputAllowance + (meter.kind === 'chat' ? 1 : 0) || remaining < 1)
       throw new TokenBudgetExceeded();
     const reservation = await c.query(

@@ -2,9 +2,19 @@
 import { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { tenantFetch } from '../../../lib/tenant-fetch';
-type Agent = { id: string; name: string; scope: string; revoked_at: string | null };
+type Agent = {
+  id: string;
+  name: string;
+  scope: string;
+  revoked_at: string | null;
+  expired: boolean;
+  expires_at: string | null;
+  replaces_id: string | null;
+};
 const permissions = new Map([
   ['account:read', 'Account status, subscription and workspace counts'],
+  ['usage:read', 'Current resource usage, limits, reservations and remaining capacity'],
+  ['payments:read', 'Recorded payment amounts, currencies, dates and invoice IDs'],
   ['billing:read', 'Invoice IDs, amounts, payments, credits, balances and dates'],
   ['tickets:read', 'Ticket IDs, categories, routing, priority, status and dates'],
   [
@@ -32,6 +42,31 @@ export default function AgentPermissions({
     [busy, setBusy] = useState(false);
   const active = useRef(false),
     router = useRouter();
+  const [older, setOlder] = useState<Agent[]>([]);
+  const [next, setNext] = useState(2);
+  const [scope, setScope] = useState('account:read');
+  async function loadMore() {
+    if (active.current) return;
+    active.current = true;
+    setBusy(true);
+    setNotice('');
+    try {
+      const res = await tenantFetch(
+        '/api/tenants/' + tenant + '/support-access/agents?page=' + next,
+        { method: 'GET' }
+      );
+      if (!res.ok) throw new Error();
+      const rows: Agent[] = await res.json();
+      setOlder((old) => [...old, ...rows]);
+      setNext(rows.length === 100 ? next + 1 : 0);
+      if (!rows.length) setNotice('End of credential history.');
+    } catch {
+      setNotice('Could not load more credentials. Try again.');
+    } finally {
+      active.current = false;
+      setBusy(false);
+    }
+  }
   async function send(op: string, payload: Record<string, unknown>) {
     if (active.current) return;
     active.current = true;
@@ -54,10 +89,14 @@ export default function AgentPermissions({
         return;
       }
       const data = await r.json();
-      if (op === 'agents') {
+      setOlder([]);
+      setNext(2);
+      if (op === 'agents' || op === 'rotate-agent') {
         setSecret(data.credential);
         setNotice(
-          'Credential created. Transfer it directly to the agent administrator’s secret store.'
+          'Credential created. Expires ' +
+            new Date(data.expiresAt).toISOString() +
+            '. Transfer directly to the integration secret store.'
         );
       } else if (op === 'grant') {
         setSecret(data.verificationToken);
@@ -87,9 +126,9 @@ export default function AgentPermissions({
     <details className="panel">
       <summary>External support agent access</summary>
       <p>
-        Each customer read requires a five-minute, single-use owner grant for one permission.
-        Invoice and ticket requests return up to 20 records per grant. Never paste grants into a
-        chat.
+        New credentials last one hour. Each customer read requires a single-use owner grant for one
+        permission, valid for up to five minutes. Invoice, payment and ticket requests return up to
+        20 records per grant. Never paste grants into a chat.
       </p>
       {staff && (
         <form
@@ -108,59 +147,97 @@ export default function AgentPermissions({
           </label>
           <label>
             Permission
-            <select name="scope">
-              {Array.from(permissions, ([scope, label]) => (
+            <select name="scope" onChange={(e) => setScope(e.target.value)}>
+              {Array.from(permissions.keys(), (scope) => (
                 <option key={scope} value={scope}>
-                  {label}
+                  {scope}
                 </option>
               ))}
               <option value="knowledge:read">Published product knowledge</option>
             </select>
+            <small>{permissions.get(scope) ?? 'Published product knowledge only'}</small>
           </label>
-          <button disabled={busy}>Issue credential</button>
+          <button disabled={busy || !!secret}>Issue credential</button>
         </form>
       )}
       {!agents.length && <p>No agents registered for this workspace.</p>}
-      {agents.map((a) => (
-        <article key={a.id}>
-          <strong>{a.name}</strong> · {a.revoked_at ? 'Revoked' : a.scope}
-          <p>
-            Agent ID · <code style={{ overflowWrap: 'anywhere' }}>{a.id}</code>
-          </p>
-          {!a.revoked_at && <p>{permissions.get(a.scope) ?? 'Published product knowledge only'}</p>}
-          {!a.revoked_at && (
-            <div className="actions">
-              {owner && permissions.has(a.scope) && (
-                <button
-                  disabled={busy}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        'Allow ' + a.name + ' (' + a.id + ') one read? ' + permissions.get(a.scope)
+      {[...agents, ...older]
+        .filter((item, index, rows) => rows.findIndex((a) => a.id === item.id) === index)
+        .map((a) => (
+          <article key={a.id}>
+            <strong>{a.name}</strong> · {a.revoked_at ? 'Revoked' : a.scope}
+            <p>
+              Agent ID · <code style={{ overflowWrap: 'anywhere' }}>{a.id}</code>
+            </p>
+            {!a.revoked_at && (
+              <p>{permissions.get(a.scope) ?? 'Published product knowledge only'}</p>
+            )}
+            {!a.revoked_at && (
+              <p>
+                {a.expires_at
+                  ? (a.expired ? 'Expired ' : 'Expires ') + new Date(a.expires_at).toISOString()
+                  : 'Legacy credential without expiry'}
+              </p>
+            )}
+            {a.replaces_id && <p style={{ overflowWrap: 'anywhere' }}>Replaces {a.replaces_id}</p>}
+            {!a.revoked_at && (
+              <div className="actions">
+                {owner && !a.expired && permissions.has(a.scope) && (
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          'Allow ' +
+                            a.name +
+                            ' (' +
+                            a.id +
+                            ') one read? ' +
+                            permissions.get(a.scope)
+                        )
                       )
-                    )
-                      void send('grant', { agentId: a.id, consent: true, purpose: a.scope });
-                  }}
-                >
-                  Authorize one read
-                </button>
-              )}
-              {staff && (
-                <button
-                  disabled={busy}
-                  className="secondary"
-                  onClick={() => {
-                    if (window.confirm('Revoke this agent and its outstanding access?'))
-                      void send('revoke-agent', { agentId: a.id });
-                  }}
-                >
-                  Revoke agent
-                </button>
-              )}
-            </div>
-          )}
-        </article>
-      ))}
+                        void send('grant', { agentId: a.id, consent: true, purpose: a.scope });
+                    }}
+                  >
+                    Authorize one read
+                  </button>
+                )}
+                {staff && (
+                  <button
+                    disabled={busy || !!secret}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          'Replace this credential now? All outstanding grants and the old key will stop working immediately.'
+                        )
+                      )
+                        void send('rotate-agent', { agentId: a.id });
+                    }}
+                  >
+                    Rotate credential
+                  </button>
+                )}
+                {staff && (
+                  <button
+                    disabled={busy}
+                    className="secondary"
+                    onClick={() => {
+                      if (window.confirm('Revoke this agent and its outstanding access?'))
+                        void send('revoke-agent', { agentId: a.id });
+                    }}
+                  >
+                    Revoke agent
+                  </button>
+                )}
+              </div>
+            )}
+          </article>
+        ))}
+      {agents.length === 100 && next > 0 && (
+        <button disabled={busy || !!secret} onClick={loadMore}>
+          Load more agents
+        </button>
+      )}
       <p role="status">{notice}</p>
       {secret && (
         <label>

@@ -50,6 +50,43 @@ export default async function CustomerHealthPage({
         </dl>
       </section>
       <section className="panel">
+        <h2>Plan capacity</h2>
+        <p>
+          {d.capacity.allowed
+            ? 'Requests and tokens include outstanding reservations. No cap means no configured limit.'
+            : 'Subscription access is unavailable. No remaining capacity can be used.'}
+        </p>
+        {d.capacity.periodStart && (
+          <p>
+            Period starts {new Date(d.capacity.periodStart).toISOString().slice(0, 10)} ·{' '}
+            {d.capacity.reservedTokens} reserved tokens
+          </p>
+        )}
+        <dl className="stack">
+          {d.capacity.resources.map(
+            (entry: {
+              resource: string;
+              limit: number | null;
+              used: string | null;
+              remaining: string | null;
+            }) => (
+              <div key={entry.resource} style={{ flexWrap: 'wrap', rowGap: '0.25rem' }}>
+                <dt>
+                  {entry.resource === 'storageBytes'
+                    ? 'Storage (bytes)'
+                    : entry.resource[0]!.toUpperCase() + entry.resource.slice(1)}
+                </dt>
+                <dd>
+                  {entry.used === null ? 'No active measurement period' : entry.used + ' used'} ·{' '}
+                  {entry.limit === null ? 'No cap' : 'Limit ' + entry.limit}
+                  {entry.remaining !== null ? ' · ' + entry.remaining + ' remaining' : ''}
+                </dd>
+              </div>
+            )
+          )}
+        </dl>
+      </section>
+      <section className="panel">
         <h2>Support and subscription</h2>
         <p>
           {d.open_cases} open cases · {d.escalated_cases} escalated

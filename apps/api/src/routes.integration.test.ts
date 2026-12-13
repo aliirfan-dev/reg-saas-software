@@ -644,6 +644,45 @@ live('HTTP security integration', () => {
     expect((await Promise.all([consume(), consume()])).sort()).toEqual(['applied', 'duplicate']);
     expect(apply).toHaveBeenCalledTimes(2);
     expect(h.get('x-rag-schema')).toBe('1');
+    h.set('x-rag-schema', '2');
+    await expect(consume()).rejects.toThrow('INVALID_EVENT_SIGNATURE');
+    h.delete('x-rag-schema');
+    expect(await consume()).toBe('duplicate');
+    const documented = readFileSync('docs/webhook-events.md', 'utf8')
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('- `'))
+      .map((line) => line.slice(3, -1));
+    expect(info.events).toEqual(documented);
+    expect(new Set(documented).size).toBe(39);
+    // Check all database constraints and the transactional trigger without persisting subscriptions.
+    await expect(
+      db.withTenantScope(scope, async (c) => {
+        for (const event of documented) {
+          await c.query(
+            "INSERT INTO webhook_subscriptions(tenant_id,owner_id,endpoint,event_type,encrypted_key) SELECT tenant_id,owner_id,'https://example.invalid/contract', $1,encrypted_key FROM webhook_subscriptions WHERE tenant_id=app_tenant_id() AND id=$2",
+            [event, id]
+          );
+        }
+        await c.query(
+          "INSERT INTO audit_logs(tenant_id,action,target_type,target_id,metadata) SELECT app_tenant_id(),action,'fixture',gen_random_uuid(),jsonb_build_object('private','excluded') FROM unnest($1::text[]) AS t(action)",
+          [documented]
+        );
+        const rows = await c.query(
+          "SELECT payload FROM webhook_deliveries d JOIN webhook_subscriptions s ON (s.tenant_id,s.id)=(d.tenant_id,d.subscription_id) WHERE d.tenant_id=app_tenant_id() AND s.endpoint='https://example.invalid/contract'"
+        );
+        expect(rows.rows.map((x) => x.payload.action).sort()).toEqual([...documented].sort());
+        for (const { payload } of rows.rows)
+          expect(Object.keys(payload).sort()).toEqual([
+            'action',
+            'eventId',
+            'occurredAt',
+            'targetId',
+            'tenantId'
+          ]);
+        throw Error('rollback catalogue fixtures');
+      })
+    ).rejects.toThrow('rollback catalogue fixtures');
+    expect((await list()).subscriptions).toHaveLength(1);
     expect(info.events).toEqual(
       expect.arrayContaining([
         'support.escalated',
@@ -1977,6 +2016,70 @@ live('HTTP security integration', () => {
       'support_agent.tickets_read'
     ]);
   }, 30000);
+  it('restricts payment and capacity timelines to separate single-purpose grants', async () => {
+    const auth = new AuthenticationService(db);
+    const session = await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Private finance'
+    );
+    const principal = (await auth.principal(session!.token))!;
+    const workspace = [...principal.memberships.keys()][0]!;
+    const scope = { tenantId: workspace, userId: principal.userId };
+    const invoice = crypto.randomUUID();
+    await db.withTenantScope(scope, async (c) => {
+      await c.query(
+        "INSERT INTO invoices(id,tenant_id,status,amount_cents) VALUES($1,app_tenant_id(),'open',250)",
+        [invoice]
+      );
+      await c.query(
+        "INSERT INTO payment_records(tenant_id,invoice_id,amount_cents,reference) VALUES(app_tenant_id(),$1,100,'private transfer')",
+        [invoice]
+      );
+    });
+    for (const domain of ['payments', 'usage']) {
+      const key = randomBytes(32).toString('base64url');
+      const grant = randomBytes(32).toString('base64url');
+      await db.withTenantScope(scope, (c) =>
+        c.query(
+          `WITH a AS(INSERT INTO support_agents(tenant_id,name,scope,token_hash)
+       VALUES(app_tenant_id(),'Delegated',$1,$2) RETURNING id)
+       INSERT INTO support_grants(tenant_id,agent_id,granted_by,purpose,token_hash) SELECT app_tenant_id(),id,app_user_id(),$1,$3 FROM a`,
+          [domain + ':read', hashToken(key), hashToken(grant)]
+        )
+      );
+      const read = (id: string, op: string) =>
+        handler(
+          request('/v1/agents/customers/CUS-' + id + '/' + op, {
+            method: 'POST',
+            headers: { authorization: 'Bearer ' + key, 'x-forwarded-for': workspace },
+            body: JSON.stringify({ verificationToken: grant })
+          })
+        );
+      expect((await read(other, domain)).status).toBe(403);
+      expect((await read(workspace, 'billing')).status).toBe(403);
+      const result = await read(workspace, domain);
+      expect(result.status).toBe(200);
+      const data = await result.json();
+      const spec = JSON.parse(readFileSync('docs/agent-api.openapi.json', 'utf8'));
+      const schema =
+        spec.paths['/v1/agents/customers/{customerId}/' + domain].post.responses[200].content[
+          'application/json'
+        ].schema;
+      expect(Object.keys(data).sort()).toEqual([...schema.required].sort());
+      if (domain === 'payments') {
+        expect(data.items).toHaveLength(1);
+        expect(data.items[0]).toEqual({
+          id: expect.any(String),
+          invoice_id: invoice,
+          amount_cents: 100,
+          currency: null,
+          created_at: expect.any(String)
+        });
+      } else expect(data.resources).toHaveLength(5);
+      expect((await read(workspace, domain)).status).toBe(403);
+    }
+  });
   it('requires scoped agent credentials and fresh owner consent for each external account read', async () => {
     const auth = new AuthenticationService(db);
     const session = await auth.login('http-owner@example.invalid', 'HTTP secure password');
@@ -2057,6 +2160,61 @@ live('HTTP security integration', () => {
     expect((await read(agent.credential, 'x'.repeat(43))).status).toBe(403);
     expect((await manage(admin!.token, 'revoke-agent', { agentId: agent.id })).status).toBe(200);
     expect((await read(agent.credential, third.verificationToken)).status).toBe(403);
+    const rotate = { agentId: alt.id };
+    expect((await manage(session!.token, 'rotate-agent', rotate)).status).toBe(403);
+    expect(
+      (await manage(admin!.token, 'rotate-agent', { ...rotate, scope: 'billing:read' })).status
+    ).toBe(400);
+    const issueFor = async (agentId: string) =>
+      manage(session!.token, 'grant', { agentId, purpose: 'account:read', consent: true });
+    const pending = await (await issueFor(alt.id)).json();
+    const rotations = await Promise.all([
+      manage(admin!.token, 'rotate-agent', rotate),
+      manage(admin!.token, 'rotate-agent', rotate)
+    ]);
+    expect(rotations.map((x) => x.status).sort()).toEqual([201, 404]);
+    const replacement = await rotations.find((x) => x.ok)!.json();
+    expect(Date.parse(replacement.expiresAt)).toBeGreaterThan(Date.now());
+    expect((await read(alt.credential, pending.verificationToken)).status).toBe(403);
+    expect((await read(replacement.credential, pending.verificationToken)).status).toBe(403);
+    const fresh = await (await issueFor(replacement.id)).json();
+    expect((await read(alt.credential, fresh.verificationToken)).status).toBe(403);
+    expect((await read(replacement.credential, fresh.verificationToken)).status).toBe(200);
+    const expired = crypto.randomUUID(),
+      expiredKey = randomBytes(32).toString('base64url');
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
+      await c.query(
+        "INSERT INTO support_agents(id,tenant_id,name,scope,token_hash,created_at,expires_at) VALUES($1,app_tenant_id(),'Expired','account:read',$2,now()-interval '2 hours',now()-interval '1 hour')",
+        [expired, hashToken(expiredKey)]
+      );
+      await c.query(
+        "INSERT INTO support_grants(tenant_id,agent_id,granted_by,purpose,token_hash) VALUES(app_tenant_id(),$1,$2,'account:read',$3)",
+        [expired, owner, hashToken('z'.repeat(43))]
+      );
+    });
+    expect((await issueFor(expired)).status).toBe(404);
+    expect((await read(expiredKey, 'z'.repeat(43))).status).toBe(403);
+    const directory = (page: string) =>
+      handler(
+        request('/v1/tenants/' + tenant + '/support-access/agents?page=' + page, {
+          headers: { cookie: 'session=' + admin!.token }
+        })
+      );
+    expect((await directory('0')).status).toBe(400);
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
+      await c.query(
+        "INSERT INTO support_agents(tenant_id,name,token_hash,scope) SELECT app_tenant_id(),'History',gen_random_uuid()::text,'account:read' FROM generate_series(1,101)"
+      );
+    });
+    const firstPage = await (await directory('1')).json();
+    const secondPage = await (await directory('2')).json();
+    expect(firstPage).toHaveLength(100);
+    expect(secondPage.length).toBeGreaterThan(0);
+    expect(new Set([...firstPage, ...secondPage].map((row) => row.id)).size).toBe(
+      100 + secondPage.length
+    );
+    expect(secondPage.some((row: { id: string }) => row.id === expired)).toBe(true);
+    expect(JSON.stringify(secondPage)).not.toContain('token_hash');
   });
   it.each(['code', 'link'] as const)(
     'verifies the signed-in registered email once using %s and rejects an expired challenge',

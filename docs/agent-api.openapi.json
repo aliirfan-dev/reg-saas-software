@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "RAG+ external agent API",
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "paths": {
     "/v1/agents/customers/{customerId}/account": {
@@ -654,6 +654,216 @@
                     "subscriptionStatus",
                     "periodEndsAt"
                   ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid credentials, consent, membership or workspace"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/agents/customers/{customerId}/usage": {
+      "post": {
+        "operationId": "readCapacity",
+        "summary": "Consume one owner grant for usage:read",
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customerId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^CUS-[0-9A-Fa-f-]{36}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["verificationToken"],
+                "properties": {
+                  "verificationToken": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "writeOnly": true
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Grant consumed. Current capacity includes outstanding holds. Payment records omit references.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "asOf",
+                    "periodStart",
+                    "periodEnd",
+                    "reservedTokens",
+                    "allowed",
+                    "resources"
+                  ],
+                  "properties": {
+                    "asOf": {
+                      "type": "string"
+                    },
+                    "periodStart": {
+                      "type": ["string", "null"]
+                    },
+                    "periodEnd": {
+                      "type": ["string", "null"]
+                    },
+                    "reservedTokens": {
+                      "type": ["string", "null"]
+                    },
+                    "allowed": {
+                      "type": "boolean"
+                    },
+                    "resources": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["resource", "used", "limit", "remaining"],
+                        "properties": {
+                          "resource": {
+                            "enum": ["chatbots", "documents", "storageBytes", "requests", "tokens"]
+                          },
+                          "used": {
+                            "type": ["string", "null"]
+                          },
+                          "limit": {
+                            "type": ["integer", "null"]
+                          },
+                          "remaining": {
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid credentials, consent, membership or workspace"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/agents/customers/{customerId}/payments": {
+      "post": {
+        "operationId": "readPayments",
+        "summary": "Consume one owner grant for payments:read",
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customerId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^CUS-[0-9A-Fa-f-]{36}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["verificationToken"],
+                "properties": {
+                  "verificationToken": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "writeOnly": true
+                  },
+                  "page": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10000,
+                    "default": 1
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Grant consumed. Current capacity includes outstanding holds. Payment records omit references.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object",
+                        "required": ["id", "invoice_id", "amount_cents", "currency", "created_at"],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "invoice_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "amount_cents": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "currency": {
+                            "type": ["string", "null"],
+                            "pattern": "^[A-Z]{3}$"
+                          },
+                          "created_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "hasNext": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["items", "hasNext"]
                 }
               }
             }

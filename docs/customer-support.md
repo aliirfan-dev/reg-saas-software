@@ -12,19 +12,21 @@ Workspace members open cases in **Support**. The case thread is shared with thei
 
 Migration 040 extends the single-purpose credential model. Existing account grants still cover only the original summary. Use one credential per purpose. Workspace owners can inspect their pending grants in Support after a reload and revoke individual grants. The GET endpoint `/v1/tenants/{tenantId}/support-access/grants` returns up to 100 of the caller's live grants, earliest expiry first, with no secret material. Grant issuance and consumption are rate limited.
 
-For each customer read, send a JSON body containing `verificationToken` from the approved integration channel. Billing and ticket reads may also specify integer `page` from 1 through 10000. Each request consumes a new grant on success. Pages are newest first and may shift if records arrive between requests. The following suffixes are relative to `POST /v1/agents/customers/{customerId}/`.
+For each customer read, send a JSON body containing `verificationToken` from the approved integration channel. Billing, payment and ticket reads may also specify integer `page` from 1 through 10000. Each request consumes a new grant on success. Pages are newest first and may shift if records arrive between requests. The following suffixes are relative to `POST /v1/agents/customers/{customerId}/`.
 
-| Purpose      | Suffix  | Returned data                                                                                                                                    |
-| ------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| account:read | account | Workspace summary and setup indicators                                                                                                           |
-| billing:read | billing | Up to 20 invoice balances with payment and credit totals. Currency can be null for legacy items. Never infer a currency.                         |
-| tickets:read | tickets | Up to 20 ticket IDs, workflow status, routing and dates. No message text or user identifiers.                                                    |
-| health:read  | health  | Workspace aggregates including request trends, failures, ratings and subscription timing. PostgreSQL count and decimal strings retain precision. |
+| Purpose       | Suffix   | Returned data                                                                                                                                    |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| account:read  | account  | Workspace summary and setup indicators                                                                                                           |
+| billing:read  | billing  | Up to 20 invoice balances with payment and credit totals. Currency can be null for legacy items. Never infer a currency.                         |
+| tickets:read  | tickets  | Up to 20 ticket IDs, workflow status, routing and dates. No message text or user identifiers.                                                    |
+| health:read   | health   | Workspace aggregates including request trends, failures, ratings and subscription timing. PostgreSQL count and decimal strings retain precision. |
+| payments:read | payments | Recorded amounts, invoice and payment IDs, currency and creation time. Excludes private references.                                              |
+| usage:read    | usage    | Current headroom and entitlement status, including pending reservations. Null usage means no measured period.                                    |
 
 The same server-side exchange applies to trusted chat and voice backends. Do not expose the bearer or grant to a model. Denied verification returns 403 without revealing which check failed. No support credential authorizes a financial change.
 
-1. A Super Admin opens a client’s support page and issues a named account-read credential under **External support agent access**. Transfer it directly to the integration server's secret store. The UI displays it once. For rotation, provision the replacement, update the service, verify access and revoke the old agent.
-2. An authenticated workspace owner grants that specific agent one account read. The grant expires after five minutes. Transfer it through a trusted support channel to server-side integration code. Keep both credentials out of prompts, chat logs, analytics and URLs.
+1. A Super Admin opens a client’s support page and issues a named account-read credential under **External support agent access**. Transfer it directly to the integration server's secret store. The UI displays it once. New credentials expire after one hour. Rotate credential revokes the predecessor and outstanding grants in the same transaction that issues a successor with the same permission. Update the secret store immediately and request fresh consent. If delivery is interrupted, rotate again from the directory. GET support-access/agents uses one-based pages of 100 entries.
+2. An authenticated workspace owner grants that specific agent one account read. The grant expires after five minutes or when the credential expires, whichever comes first. Transfer it through a trusted support channel to server-side integration code. Keep both credentials out of prompts, chat logs, analytics and URLs.
 3. From that server, POST to `/v1/agents/customers/{customerId}/account` over HTTPS with the agent credential in the Authorization bearer header and the verification token in the JSON request body. The [OpenAPI contract](agent-api.openapi.json) specifies the request and response.
 4. Concurrent submissions consume the grant once. If the request outcome is unknown, obtain new consent. Retry after a rate-limit response only while the grant remains valid. A revoked agent, revoked grant, inactive owner, or suspended tenant cannot use the grant.
 5. Workspace owners can revoke the most recently displayed grant during the session. The tenant API also accepts its ID at `POST /v1/tenants/{tenantId}/support-access/revoke-grant`. Super Admin agent revocation invalidates outstanding grants. Review the `support_agent.*` and `support_grant.*` audit records.
@@ -33,7 +35,7 @@ The customer summary contains registered workspace name, status, registration da
 
 ## Operations
 
-Apply forward migrations 019–025 through the existing release job. Existing tenant IDs, invoice amounts, subscriptions, widget conversations and encrypted provider credentials are preserved. Roll back application binaries independently and retain the additive tables and their records. Support text can contain personal information. Deployment owners must set retention and deletion policies before enabling support for real customers.
+Apply forward migrations through 043 through the existing release job. Existing tenant IDs, invoice amounts, subscriptions, widget conversations and encrypted provider credentials are preserved. Roll back application binaries independently and retain the additive tables and their records. Support text can contain personal information. Deployment owners must set retention and deletion policies before enabling support for real customers.
 
 ## Published knowledge and referrals
 
@@ -42,3 +44,9 @@ Use **Product knowledge** to search the current published articles. Super Admins
 For a product-only integration, issue a **Published product knowledge** credential. Send its bearer header to `GET /v1/agents/tenants/{tenantId}/product-knowledge` with optional search term `q`, page number `page`, or a single `slug`. A product-only credential cannot authorize customer data access.
 
 A workspace owner can issue a referral code in **Workspace → Workspace referrals**. Another owner can explicitly attribute their workspace once. The referring workspace sees an aggregate count. Attribution does not issue credits or payments.
+
+## Credential rollout
+
+Run the migration job through 043 before enabling these endpoints. Existing credentials keep their scope and legacy lifetime. Inventory and rotate them before relying on expiry. During rollback, block external access and credential issuance on older API replicas because they ignore expiry. Keep the schema, audit trail and revocations intact. Never replay a consumed grant.
+
+Run the disposable upgrade check from the repository root with SMOKE_UPGRADE=1 and python scripts/smoke-web-local.py. It seeds a 039 credential, grant and queued webhook in a fresh temporary cluster and compares them after migration.

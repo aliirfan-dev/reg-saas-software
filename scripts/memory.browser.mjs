@@ -283,7 +283,15 @@ try {
   );
 
   await send('Page.bringToFront');
-  await sleep(300);
+  // Server markup can appear before React attaches the pagination handler.
+  // Wait for this specific control to hydrate, then use the real pointer.
+  await until(
+    () =>
+      evaluate(
+        `(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.includes('Load more memories'));return !!b && Object.keys(b).some(k=>k.startsWith('__reactProps$') && typeof b[k]?.onClick==='function')})()`
+      ),
+    'Pagination did not hydrate'
+  );
   await evaluate(
     'new Promise((resolve)=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'
   );
@@ -1023,6 +1031,19 @@ try {
   await clickControl('Revoke grant');
   await hasText('Access revoked.');
   await hasText('No pending grants.');
+  await navigate(new URL('/dashboard/workspace/health', app).href);
+  await hasText('Plan capacity');
+  await hasText('Storage (bytes)');
+  await hasText('Requests');
+  await hasText('Tokens');
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'capacity-' + width + '.png',
+      width === 390,
+      'section.panel:has(dl.stack)'
+    );
   await navigate(new URL('/dashboard/webhooks', app).href);
   await hasText('Signed webhooks');
   await until(() =>
@@ -1048,6 +1069,79 @@ try {
       width === 390,
       'form.stack'
     );
+  // Separate disposable operator, never elevate the customer session.
+  const adminPool = new Pool({ connectionString: databaseUrl.href, max: 1 });
+  const operator = 'agent-operator-' + randomUUID() + '@example.invalid';
+  const pass = randomUUID();
+  try {
+    const { hashPassword } = await import('../packages/security/src/passwords.ts');
+    await adminPool.query(
+      'INSERT INTO users(email,password_hash,is_super_admin) VALUES($1,$2,true)',
+      [operator, await hashPassword(pass)]
+    );
+  } finally {
+    await adminPool.end();
+  }
+  const adminLogin = await fetch(api.origin + '/v1/auth/login', {
+    method: 'POST',
+    headers: { origin: app.origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: operator, password: pass })
+  });
+  assert.ok(adminLogin.ok);
+  for (const line of adminLogin.headers.getSetCookie()) {
+    const [name, value] = line.split(';')[0].split('=');
+    assert.ok(
+      (
+        await send('Network.setCookie', {
+          name,
+          value,
+          url: app.origin + '/',
+          path: '/',
+          secure: true,
+          httpOnly: name === 'session',
+          sameSite: 'Lax'
+        })
+      ).success
+    );
+  }
+  const operatorUrl = new URL('/dashboard/support?tenant=' + tenantId, app).href;
+  await navigate(operatorUrl);
+  await hasText('External support agent access');
+  await evaluate("document.querySelector('details.panel:has(article strong) summary').click()");
+  await hasText('Issue credential');
+  await fill('details.panel input[name=name]', 'Acceptance operator');
+  await evaluate(
+    "(()=>{const s=document.querySelector('details.panel select[name=scope]');s.value='usage:read';s.dispatchEvent(new Event('change',{bubbles:true}))})()"
+  );
+  await clickControl('Issue credential');
+  await hasText('Credential created.');
+  await clickControl('Hide and discard');
+  await hasText('Acceptance operator · usage:read');
+  await evaluate('window.confirm=()=>true');
+  await clickControl('Rotate credential');
+  await clickControl('Hide and discard');
+  await hasText('Replaces ');
+  await navigate(operatorUrl);
+  await evaluate("document.querySelector('details.panel:has(article strong) summary').click()");
+  await hasText('Acceptance operator · Revoked');
+  assert.equal(
+    await evaluate("document.querySelectorAll('details.panel input[type=password]').length"),
+    0
+  );
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'rotation-' + width + '.png',
+      width === 390,
+      'details.panel:has(article strong)'
+    );
+  await evaluate('window.confirm=()=>true');
+  await clickControl('Revoke agent');
+  await hasText('Access revoked.');
+  await until(() =>
+    evaluate("!document.body.innerText.includes('Acceptance operator · usage:read')")
+  );
   assert.deepEqual(browserErrors, [], 'No browser runtime errors');
   console.log(
     JSON.stringify({
@@ -1061,6 +1155,12 @@ try {
       runAnalytics:
         'verified persisted request, token, estimated cost, latency and failure metrics',
       screenshots: [
+        'capacity-1440.png',
+        'capacity-768.png',
+        'capacity-390.png',
+        'rotation-1440.png',
+        'rotation-768.png',
+        'rotation-390.png',
         'grants-1440.png',
         'events-1440.png',
         'events-768.png',

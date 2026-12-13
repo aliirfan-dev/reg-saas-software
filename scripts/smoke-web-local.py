@@ -153,8 +153,44 @@ def main():
                input="CREATE ROLE rag_runtime LOGIN PASSWORD '" + runtime_password + "';")
         migration = "postgresql://postgres:" + pg_password + "@127.0.0.1:" + pgport + "/web_smoke"
         runtime_database = "postgresql://rag_runtime:" + runtime_password + "@127.0.0.1:" + pgport + "/web_smoke"
+        upgrade = os.environ.get("SMOKE_UPGRADE") == "1"
+        if upgrade:
+            # Only the freshly created tmpfs cluster above can be targeted.
+            historical = directory / "historical"
+            historical.mkdir()
+            for path in Path("packages/database/migrations").glob("*.sql"):
+                if int(path.name.split("_")[0]) <= 39:
+                    (historical / path.name).write_bytes(path.read_bytes())
+            subprocess.run(["node", "--import", "tsx", "--input-type=module", "-e",
+                            "import {runMigrations} from './packages/database/src/migration-runner.ts'; await runMigrations(process.env.MIGRATION_DATABASE_URL,process.argv[1])",
+                            str(historical)], env={**safe,"MIGRATION_DATABASE_URL":migration},check=True)
+            def query(sql):
+                return docker("exec","-i",pg,"psql","-XqAt","-v","ON_ERROR_STOP=1","-U","postgres","-d","web_smoke",input=sql)
+            query(r"""
+                INSERT INTO tenants(name,slug) VALUES('Upgrade','upgrade') RETURNING id AS tid \gset
+                INSERT INTO users(email,password_hash,status) VALUES('upgrade@example.invalid','unused','active') RETURNING id AS uid \gset
+                INSERT INTO support_agents(tenant_id,name,scope,token_hash)
+                  VALUES(:'tid','Upgrade','account:read',gen_random_uuid()::text) RETURNING id AS aid \gset
+                INSERT INTO support_grants(tenant_id,agent_id,granted_by,token_hash,purpose)
+                  VALUES(:'tid',:'aid',:'uid',gen_random_uuid()::text,'account:read');
+                INSERT INTO webhook_subscriptions(tenant_id,owner_id,endpoint,event_type,encrypted_key)
+                  VALUES(:'tid',:'uid','https://upgrade.invalid','support.opened',uuid_send(gen_random_uuid()));
+                INSERT INTO audit_logs(tenant_id,action,target_type,target_id) VALUES(:'tid','support.opened','ticket',gen_random_uuid());
+            """)
+            snapshot = """SELECT md5(row(a.token_hash,a.scope,a.revoked_at,g.token_hash,g.purpose,g.expires_at,
+                g.revoked_at,g.consumed_at,d.payload,d.state,d.event_id,s.encrypted_key)::text)
+                FROM support_agents a JOIN support_grants g ON g.agent_id=a.id
+                JOIN webhook_subscriptions s ON s.tenant_id=a.tenant_id JOIN webhook_deliveries d ON d.subscription_id=s.id"""
+            before = query(snapshot)
+            if len(before) != 32 or query("SELECT count(*) FROM schema_migrations") != "39":
+                raise RuntimeError("Missing upgrade fixture")
         subprocess.run([pnpm,"run","db:migrate"],env={**env,"MIGRATION_DATABASE_URL":migration},check=True,
                        stdout=subprocess.DEVNULL)
+        if upgrade:
+            if query(snapshot+" WHERE a.expires_at IS NULL AND a.replaces_id IS NULL") != before:
+                raise RuntimeError("Upgrade changed an existing credential, grant or queued delivery")
+            print("PASS migration 039 to current, original scope, lifetime, grant and queued webhook preserved.")
+            return
         # Exercise the one-shot entry point before any tests enqueue provider work.
         subprocess.run([pnpm,"run","workflows:tick"],env={**safe,"NODE_ENV":"test",
                        "APP_BASE_URL":"https://console.rag.test","API_BASE_URL":"https://api.rag.test",
@@ -163,7 +199,8 @@ def main():
         print("PASS workflow scheduler command on fresh disposable database.",flush=True)
         if os.environ.get("MEMORY_BROWSER_ONLY") != "1":
             test_filter = os.environ.get("SMOKE_TEST_FILE")
-            test_command = [pnpm,"exec","vitest","run"] + ([test_filter] if test_filter else []) + ["--maxWorkers=1"]
+            # Invoke the same installed runner without keeping pnpm and its shell in memory.
+            test_command = ["node","node_modules/vitest/vitest.mjs","run"] + ([test_filter] if test_filter else []) + ["--maxWorkers=1"]
             subprocess.run(test_command,
                            env={**env,"DATABASE_URL":runtime_database,"MIGRATION_DATABASE_URL":migration,
                                 "QUEUE_URL":"redis://127.0.0.1:"+redisport+"/1","NODE_ENV":"test",

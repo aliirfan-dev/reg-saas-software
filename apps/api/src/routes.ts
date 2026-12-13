@@ -4,7 +4,7 @@ import { manageMcp, oauth } from './mcp-auth.js';
 import { mcpRequest } from './mcp-server.js';
 import { workflows } from './workflows.js';
 import { handleDemos } from './prospect-demos.js';
-import { customerHealth } from './customer-health.js';
+import { customerHealth, capacitySummary } from './customer-health.js';
 import { publishedArticles, editArticles } from './product-knowledge.js';
 import { referrals } from './referrals.js';
 import { ticketAction } from './support-triage.js';
@@ -502,7 +502,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       { tenantId, userId: '00000000-0000-4000-8000-000000000000' },
       async (c) => {
         const active = await c.query(
-          "SELECT a.id FROM support_agents a JOIN tenants t ON t.id=a.tenant_id WHERE a.tenant_id=app_tenant_id() AND a.scope='knowledge:read' AND a.token_hash=$1 AND a.revoked_at IS NULL AND t.status NOT IN ('suspended','deleting','cancelled') FOR SHARE OF a",
+          "SELECT a.id FROM support_agents a JOIN tenants t ON t.id=a.tenant_id WHERE a.tenant_id=app_tenant_id() AND a.scope='knowledge:read' AND a.token_hash=$1 AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp()) AND t.status NOT IN ('suspended','deleting','cancelled') FOR SHARE OF a",
           [hashToken(key)]
         );
         if (!active.rows.length) return json({ error: 'AGENT_ACCESS_DENIED' }, 403);
@@ -511,7 +511,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     );
   }
   const accountRead = url.pathname.match(
-    /^\/v1\/agents\/customers\/CUS-([^/]+)\/(account|billing|tickets|health)$/i
+    /^\/v1\/agents\/customers\/CUS-([^/]+)\/(account|billing|tickets|health|payments|usage)$/i
   );
   if (accountRead) {
     if (r.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
@@ -1442,7 +1442,10 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     if (await limited('customer-health:' + principal.userId, 30))
       return json({ error: 'RATE_LIMITED' }, 429);
     return json(
-      await s.database.withTenantScope({ tenantId, userId: principal.userId }, customerHealth),
+      await s.database.withTenantScope({ tenantId, userId: principal.userId }, async (c) => ({
+        ...(await customerHealth(c)),
+        capacity: await capacitySummary(c)
+      })),
       200,
       { 'cache-control': 'private, no-store' }
     );
@@ -1615,7 +1618,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     );
   }
   const access = url.pathname.match(
-    /^\/v1\/tenants\/([^/]+)\/support-access\/(agents|grants|grant|revoke-grant|revoke-agent)$/
+    /^\/v1\/tenants\/([^/]+)\/support-access\/(agents|grants|grant|revoke-grant|revoke-agent|rotate-agent)$/
   );
   if (access) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
@@ -1629,7 +1632,15 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     return s.database.withTenantScope({ tenantId: tenant, userId: principal.userId }, async (c) => {
       if (!(await c.query('SELECT 1 FROM tenants WHERE id=app_tenant_id()')).rows.length)
         return json({ error: 'NOT_FOUND' }, 404);
-      return manageAgentAccess(c, principal, tenant, access[2]!, r.method, body);
+      return manageAgentAccess(
+        c,
+        principal,
+        tenant,
+        access[2]!,
+        r.method,
+        body,
+        url.searchParams.get('page') ?? '1'
+      );
     });
   }
   const support = url.pathname.match(

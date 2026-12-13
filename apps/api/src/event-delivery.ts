@@ -145,6 +145,7 @@ export async function consumeEvent(
     Buffer.byteLength(raw) > 8192 ||
     !uuid.safeParse(id).success ||
     h.get('x-rag-subscription') !== subscription ||
+    (h.has('x-rag-schema') && h.get('x-rag-schema') !== '1') ||
     h.get('x-rag-version') !== String(version) ||
     !/^\d{10}$/.test(ts) ||
     Math.abs(Math.floor(now / 1000) - Number(ts)) > 300 ||

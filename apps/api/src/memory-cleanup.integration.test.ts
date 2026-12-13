@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { resolve } from 'node:path';
 import { createDatabase, type Database } from '@rag/database';
 import { cleanupTenantExpiredMemories } from './memory-cleanup.js';
 
@@ -125,10 +124,7 @@ live('persistent memory expiry cleanup', () => {
     });
     const { stdout } = await promisify(execFile)(
       process.execPath,
-      [
-        resolve(process.cwd(), 'node_modules/tsx/dist/cli.mjs'),
-        'apps/api/src/run-memory-cleanup.ts'
-      ],
+      ['--import', 'tsx', 'apps/api/src/run-memory-cleanup.ts'],
       { env: { ...process.env, MEMORY_CLEANUP_TENANT_ID: tenant }, timeout: 30000 }
     );
     expect(stdout).toContain('"event":"memory.expiry_cleanup"');
