@@ -559,6 +559,82 @@ live('HTTP security integration', () => {
     expect(await last?.json()).toEqual({ error: 'RATE_LIMITED' });
   });
 
+  it('schedules one private follow-up event and suppresses obsolete dispatch and retry', async () => {
+    const auth = new AuthenticationService(db);
+    const session = (await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Hook owner'
+    ))!;
+    const p = (await auth.principal(session.token))!,
+      workspace = [...p.memberships.keys()][0]!,
+      scope = { tenantId: workspace, userId: p.userId };
+    const call = (op = '', body?: unknown, id = workspace) =>
+      handler(
+        request('/v1/tenants/' + id + '/webhooks' + (op ? '/' + op : ''), {
+          method: op ? 'POST' : 'GET',
+          headers: {
+            cookie: 'session=' + session.token + '; csrf=hook',
+            'x-csrf-token': 'hook',
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify(body)
+        })
+      );
+
+    const sub = await call('subscribe', {
+      endpoint: 'https://example.com/due',
+      event: 'lead.follow_up_due'
+    });
+    expect(sub.status).toBe(200);
+    const sql = (q: string) => db.withTenantScope(scope, (c) => c.query(q));
+    await sql(
+      "INSERT INTO leads(tenant_id,name,notes,consented_at,status,follow_up) SELECT app_tenant_id(),'Private','sensitive',now(),stage::lead_status,day FROM (VALUES('qualified',current_date-1),('closed',current_date-1),('new',current_date+2),('contacted',NULL)) AS f(stage,day)"
+    );
+    const tick = () =>
+      tickTenant(db, workspace, {
+        answer: async () => {
+          throw Error('No provider expected');
+        }
+      });
+    await Promise.all([tick(), tick()]);
+    const events = () =>
+      sql(
+        'SELECT payload,state FROM webhook_deliveries WHERE tenant_id=app_tenant_id() ORDER BY created_at'
+      );
+    const initial = await events();
+    expect(initial.rows).toHaveLength(1);
+    expect(initial.rows[0]!.payload).toEqual({
+      eventId: expect.any(String),
+      tenantId: workspace,
+      targetId: expect.any(String),
+      occurredAt: expect.any(String),
+      action: 'lead.follow_up_due'
+    });
+    await sql("UPDATE leads SET notes='changed' WHERE status='qualified'");
+    await tick();
+    expect((await events()).rows).toHaveLength(1);
+    await db.withTenantScope({ tenantId: other, userId: owner }, async (c) =>
+      expect(
+        (await c.query('SELECT 1 FROM webhook_deliveries WHERE tenant_id=$1', [workspace])).rows
+      ).toHaveLength(0)
+    );
+    const send = vi.fn(async () => 503);
+    await deliverOne(db, workspace, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    await sql("UPDATE leads SET follow_up=NULL WHERE status='qualified'");
+    await sql('UPDATE webhook_deliveries SET next_at=now()');
+    await deliverOne(db, workspace, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await events()).rows[0]!.state).toBe('cancelled');
+    await sql("UPDATE leads SET follow_up=current_date-1 WHERE status='qualified'");
+    await tick();
+    expect((await events()).rows).toHaveLength(2);
+    await sql("UPDATE leads SET status='closed' WHERE status='qualified'");
+    await deliverOne(db, workspace, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await events()).rows[1]!.state).toBe('cancelled');
+  });
   it('fences webhook leases, checks consented owner scope, rotates keys and consumes signed deliveries once', async () => {
     const auth = new AuthenticationService(db);
     const session = (await auth.register(
@@ -653,7 +729,7 @@ live('HTTP security integration', () => {
       .filter((line) => line.startsWith('- `'))
       .map((line) => line.slice(3, -1));
     expect(info.events).toEqual(documented);
-    expect(new Set(documented).size).toBe(39);
+    expect(new Set(documented).size).toBe(40);
     // Check all database constraints and the transactional trigger without persisting subscriptions.
     await expect(
       db.withTenantScope(scope, async (c) => {

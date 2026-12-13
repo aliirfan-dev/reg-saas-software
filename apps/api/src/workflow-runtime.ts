@@ -35,6 +35,19 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
     await c.query(
       "UPDATE agent_runs SET state='failed',error=CASE WHEN state='calling' THEN 'CALL_OUTCOME_UNKNOWN' ELSE 'DEADLINE_EXCEEDED' END WHERE tenant_id=app_tenant_id() AND state IN('queued','calling','approval') AND (deadline<=now() OR (state='calling' AND next_at<=now()))"
     );
+    // Claim a bounded batch. Marking the schedule, the audit and all outbox
+    // inserts commit together. Editing notes doesn't re-arm a due date.
+    await c.query(`WITH due_leads AS (
+    SELECT l.id FROM leads l JOIN tenants t ON t.id=l.tenant_id
+    WHERE l.tenant_id=app_tenant_id() AND t.status IN ('active','trial')
+    AND l.status<>'closed' AND l.follow_up_event IS NULL
+    AND l.follow_up <= (now() AT TIME ZONE 'UTC')::date
+    ORDER BY l.follow_up,l.id LIMIT 100 FOR UPDATE OF l SKIP LOCKED
+    ), marked AS (
+    UPDATE leads l SET follow_up_event=gen_random_uuid() FROM due_leads d
+    WHERE l.id=d.id AND l.tenant_id=app_tenant_id() RETURNING l.follow_up_event,l.id,l.tenant_id)
+    INSERT INTO audit_logs(id,tenant_id,action,target_type,target_id)
+    SELECT follow_up_event,tenant_id,'lead.follow_up_due','lead',id FROM marked`);
     const due = await c.query(
       "SELECT id,revision,owner_id,next_at,interval_minutes FROM agent_workflows WHERE tenant_id=app_tenant_id() AND state='active' AND trigger_kind='interval' AND next_at<=now() ORDER BY next_at LIMIT 1 FOR UPDATE"
     );

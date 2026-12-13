@@ -1144,6 +1144,15 @@ try {
   await evaluate('window.confirm=()=>true');
   await clickControl('Pause');
   await hasText('support.escalated · Paused');
+  await fill('input[name=endpoint]', 'https://example.com/follow-up');
+  await evaluate(
+    "(()=>{const e=document.querySelector('select[name=event]');e.value='lead.follow_up_due';e.dispatchEvent(new Event('change',{bubbles:true}))})()"
+  );
+  await clickControl('Subscribe');
+  await clickControl('Dismiss key');
+  await hasText('lead.follow_up_due · Enabled');
+  await navigate(app.origin + '/dashboard/webhooks');
+  await hasText('lead.follow_up_due · Enabled');
   for (const width of [1440, 768, 390])
     await screenshot(
       width,

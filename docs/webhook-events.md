@@ -47,3 +47,8 @@ An audit insertion queues the delivery in the originating transaction. Run `pnpm
 - `subscription.disable-renewal-invoicing`
 - `customer.profile_updated`
 - `support_agent.revoked`
+- `lead.follow_up_due`
+
+### CRM follow-ups
+
+Apply 052 before starting updated schedulers. Run workflows:tick to claim up to 100 due leads per active or trial tenant per tick. Run events:tick separately for delivery. Each UTC date assignment emits one audit event even without subscribers. Subscribe before the due tick. The target ID identifies the lead. No notes or contact details leave the workspace. A new date rearms scheduling. Closing or clearing the date invalidates the prior event. The dispatcher checks before each attempt and marks stale deliveries cancelled. A request already dispatched cannot be recalled. Consumers must deduplicate and reconfirm current permission before contacting anyone. Drain old senders before enabling subscriptions.

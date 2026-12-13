@@ -6,6 +6,7 @@ const visible = [
   'customer.profile_updated',
   'workspace.email_verified',
   'workspace.phone_verified',
+  'lead.follow_up_due',
   'support.opened',
   'support.replied',
   'support.escalated',

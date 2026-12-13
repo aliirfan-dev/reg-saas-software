@@ -44,7 +44,8 @@ const eventType = z.enum([
   'subscription.enable-renewal-invoicing',
   'subscription.disable-renewal-invoicing',
   'customer.profile_updated',
-  'support_agent.revoked'
+  'support_agent.revoked',
+  'lead.follow_up_due'
 ]);
 const uuid = z.uuid();
 const json = (v: unknown, status = 200) =>
@@ -234,6 +235,22 @@ export async function deliverOne(db: Database, tenant: string, send = post) {
     ).rows[0];
   });
   if (!row) return;
+  if (row.payload.action === 'lead.follow_up_due') {
+    const valid = await scope(async (c) => {
+      const live = await c.query(
+        `SELECT 1 FROM leads WHERE tenant_id=app_tenant_id() AND id=$1 AND follow_up_event=$2 AND status<>'closed'
+       AND follow_up <= (now() AT TIME ZONE 'UTC')::date FOR SHARE`,
+        [row.payload.targetId, row.event_id]
+      );
+      if (live.rows.length) return true;
+      await c.query(
+        "UPDATE webhook_deliveries SET state='cancelled',lease=NULL WHERE tenant_id=app_tenant_id() AND id=$1 AND lease=$2",
+        [row.id, row.lease]
+      );
+      return false;
+    });
+    if (!valid) return;
+  }
   const raw = JSON.stringify(row.payload),
     ts = String(Math.floor(Date.now() / 1000)),
     version = String(row.key_version);
