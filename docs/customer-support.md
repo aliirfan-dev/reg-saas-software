@@ -4,7 +4,7 @@ The customer reference is the canonical workspace UUID in uppercase with the pre
 
 ## Customer and operator workflows
 
-Workspace owners can save business contact information. The profile revision protects concurrent edits. A contact phone is unverified. Members can verify their own registered email using a six-digit code or a fragment link while signed in to the matching workspace. A new challenge supersedes the previous one. Codes and links share the same ten-minute expiry, five-attempt budget and single redemption. Mail delivery uses the configured application relay.
+Workspace owners can save business contact information. The profile revision protects concurrent edits. A contact phone starts unverified. Members can verify their own registered email using a six-digit code or a fragment link while signed in to the matching workspace. A new challenge supersedes the previous one. Codes and links share the same ten-minute expiry, five-attempt budget and single redemption. Mail delivery uses the configured application relay.
 
 Workspace members open cases in **Support**. The case thread is shared with their workspace. Customers can reply, escalate or close. Platform staff open **Clients → Support tickets**, reply, take or release an assignment, route it to a department, change its priority or mark it resolved. Resolved and closed cases accept one satisfaction rating per workspace user. Staff can see submitted feedback. Case text, personal contact fields and widget conversation transcripts are excluded from the external account response.
 
@@ -56,3 +56,9 @@ Owners can page through GET /v1/tenants/{tenantId}/workspace-activity?page=1 in 
 Run the migration job through 043 before enabling these endpoints. Existing credentials keep their scope and legacy lifetime. Inventory and rotate them before relying on expiry. During rollback, block external access and credential issuance on older API replicas because they ignore expiry. Keep the schema, audit trail and revocations intact. Never replay a consumed grant.
 
 Run the disposable upgrade check from the repository root with SMOKE_UPGRADE=1 and python scripts/smoke-web-local.py. It seeds a 039 credential, grant and queued webhook in a fresh temporary cluster and compares them after migration.
+
+## One-case escalation
+
+Migration 046 adds the independent tickets:escalate permission. Existing credentials cannot escalate. In Support, select the ticket page, open External support agent access, choose an eligible case and confirm the displayed agent and ticket. The owner grant covers only that ticket revision for at most five minutes. Transfer it through the secure integration channel. The owner can revoke it under pending grants.
+
+POST /v1/agents/customers/{customerId}/tickets/escalate with the dedicated bearer credential and only verificationToken in the JSON body. No ticket ID, status or message can be supplied by the caller. Success returns 201 with ticketId and status. The case records a fixed visible update on behalf of its approving owner. The agent and case each have an audit record. A changed ticket consumes the stale grant and returns 409. Replay, wrong scopes and unauthorized callers receive 403. After a lost response, inspect the case before requesting new consent. Never automatically issue a replacement. Drain pending grants before rolling back the API. Database constraints can stay in place.

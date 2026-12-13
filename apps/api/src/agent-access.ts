@@ -1,3 +1,4 @@
+import { handleSupport } from './support.js';
 import { z } from 'zod';
 import { customerHealth, capacitySummary } from './customer-health.js';
 import { randomBytes } from 'node:crypto';
@@ -14,6 +15,7 @@ const purposes = z.enum([
   'account:read',
   'billing:read',
   'tickets:read',
+  'tickets:escalate',
   'health:read',
   'payments:read',
   'usage:read'
@@ -53,13 +55,13 @@ export async function manageAgentAccess(
     if (principal.memberships.get(tenant) !== 'client_owner') return fail('FORBIDDEN', 403);
     return response(
       (
-        await c.query(`SELECT g.id,g.purpose,g.expires_at,a.name,a.id AS agent_id
+        await c.query(`SELECT g.ticket_id,g.id,g.purpose,g.expires_at,a.name,a.id AS agent_id
       FROM support_grants g JOIN support_agents a ON (a.tenant_id,a.id)=(g.tenant_id,g.agent_id)
       WHERE g.tenant_id=app_tenant_id() AND g.granted_by=app_user_id() AND g.expires_at>clock_timestamp()
       AND g.revoked_at IS NULL AND g.consumed_at IS NULL AND a.revoked_at IS NULL
       AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())
       ORDER BY g.expires_at,g.id LIMIT 100`)
-      ).rows
+      ).rows.map(({ ticket_id, ...g }) => (ticket_id ? { ...g, ticket_id } : g))
     );
   }
   if (method !== 'POST') return fail('METHOD_NOT_ALLOWED', 405);
@@ -133,11 +135,42 @@ export async function manageAgentAccess(
   if (op !== 'grant' || !purposes.safeParse(data.purpose).success || data.consent !== true)
     return fail('INVALID_INPUT', 400);
   if (principal.memberships.get(tenant) !== 'client_owner') return fail('FORBIDDEN', 403);
+  const write = data.purpose === 'tickets:escalate';
+  if (
+    write &&
+    !z
+      .strictObject({
+        agentId: z.uuid(),
+        consent: z.literal(true),
+        purpose: z.literal('tickets:escalate'),
+        ticketId: z.uuid(),
+        revision: z.string().max(64)
+      })
+      .safeParse(data).success
+  )
+    return fail('INVALID_INPUT', 400);
+  if (
+    write &&
+    !(
+      await c.query(
+        "SELECT 1 FROM support_tickets WHERE tenant_id=app_tenant_id() AND id=$1 AND updated_at::text=$2 AND status IN ('open','in_progress','waiting_for_customer') FOR SHARE",
+        [data.ticketId, data.revision]
+      )
+    ).rows.length
+  )
+    return fail('TICKET_CHANGED', 409);
   const key = secret();
   const row = (
     await c.query(
-      "INSERT INTO support_grants(tenant_id,agent_id,granted_by,token_hash,purpose,expires_at) SELECT tenant_id,id,$2,$3,scope,least(expires_at,clock_timestamp()+interval '5 minutes') FROM support_agents WHERE tenant_id=app_tenant_id() AND id=$1 AND scope=$4 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND EXISTS(SELECT 1 FROM tenants WHERE id=app_tenant_id() AND status NOT IN('suspended','cancelled','deleting')) FOR SHARE RETURNING id,expires_at",
-      [data.agentId, user, hashToken(key), data.purpose]
+      "INSERT INTO support_grants(tenant_id,agent_id,granted_by,token_hash,purpose,expires_at,ticket_id,ticket_revision) SELECT tenant_id,id,$2,$3,scope,least(expires_at,clock_timestamp()+interval '5 minutes'),$5,$6 FROM support_agents WHERE tenant_id=app_tenant_id() AND id=$1 AND scope=$4 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND EXISTS(SELECT 1 FROM tenants WHERE id=app_tenant_id() AND status NOT IN('suspended','cancelled','deleting')) FOR SHARE RETURNING id,expires_at",
+      [
+        data.agentId,
+        user,
+        hashToken(key),
+        data.purpose,
+        write ? data.ticketId : null,
+        write ? data.revision : null
+      ]
     )
   ).rows[0];
   if (!row) return fail('NOT_FOUND', 404);
@@ -151,7 +184,8 @@ export async function verifiedAccount(
   input: unknown,
   domain: string
 ) {
-  const purpose = purposes.safeParse(domain + ':read');
+  const write = domain === 'tickets/escalate';
+  const purpose = purposes.safeParse(write ? 'tickets:escalate' : domain + ':read');
   if (!purpose.success) return fail('AGENT_ACCESS_DENIED', 403);
   const paged = domain === 'tickets' || domain === 'billing' || domain === 'payments';
   const parsed = z
@@ -184,11 +218,39 @@ export async function verifiedAccount(
  AND m.tenant_id=g.tenant_id AND m.user_id=g.granted_by AND m.role='client_owner' AND m.status='active'
  AND u.id=g.granted_by AND u.status='active'
  AND g.agent_id=$1 AND g.token_hash=$2 AND g.purpose=$3 AND g.expires_at>clock_timestamp()
- AND g.revoked_at IS NULL AND g.consumed_at IS NULL RETURNING g.granted_by`,
+ AND g.revoked_at IS NULL AND g.consumed_at IS NULL RETURNING g.id,g.granted_by,g.ticket_id`,
       [agent.id, hashToken(verification), purpose.data]
     )
   ).rows[0];
   if (!grant) return fail('AGENT_ACCESS_DENIED', 403);
+  if (write) {
+    // Never take a destination or free text from the agent. Consume stale grants too.
+    const ticket = (
+      await c.query(
+        `SELECT t.status FROM support_tickets t JOIN support_grants g ON (g.tenant_id,g.ticket_id)=(t.tenant_id,t.id)
+    WHERE t.tenant_id=app_tenant_id() AND g.id=$1 AND t.updated_at=g.ticket_revision AND t.status IN ('open','in_progress','waiting_for_customer') FOR UPDATE OF t`,
+        [grant.id]
+      )
+    ).rows[0];
+    if (!ticket) return fail('TICKET_CHANGED', 409);
+    const result = await handleSupport(
+      c,
+      grant.granted_by,
+      false,
+      'POST',
+      grant.ticket_id,
+      new URLSearchParams(),
+      {
+        requestId: grant.id,
+        message: 'Escalation requested by an external support agent with workspace owner approval.',
+        expectedStatus: ticket.status,
+        status: 'escalated'
+      }
+    );
+    if (result.status !== 201) return fail('TICKET_CHANGED', 409);
+    await record(c, grant.granted_by, 'support_agent.ticket_escalated', agent.id);
+    return response({ ticketId: grant.ticket_id, status: 'escalated' }, 201);
+  }
   await record(c, grant.granted_by, 'support_agent.' + domain + '_read', agent.id);
   if (domain === 'health') return response(await customerHealth(c));
   if (domain === 'usage') return response(await capacitySummary(c));

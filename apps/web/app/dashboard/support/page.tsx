@@ -7,6 +7,7 @@ import AgentPermissions from './agent-permissions';
 import SupportForm from './support-form';
 
 type Ticket = {
+  revision: string;
   id: string;
   subject: string;
   category: string;
@@ -179,6 +180,9 @@ export default async function Support({
               owner={owner}
               staff={identity.isSuperAdmin}
               agents={agents}
+              tickets={data.tickets.filter((t) =>
+                ['open', 'in_progress', 'waiting_for_customer'].includes(t.status)
+              )}
             />
           )}
           {directory && !directory.ok && (

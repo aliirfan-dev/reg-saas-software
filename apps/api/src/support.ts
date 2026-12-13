@@ -24,7 +24,7 @@ export async function handleSupport(
       if (!Number.isSafeInteger(page) || page < 1 || page > 100000)
         return failure('INVALID_PAGE', 400);
       const result = await client.query(
-        'SELECT id,subject,category,status,created_at,updated_at FROM support_tickets WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id DESC LIMIT 26 OFFSET $1',
+        'SELECT id,subject,category,status,created_at,updated_at,updated_at::text AS revision FROM support_tickets WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id DESC LIMIT 26 OFFSET $1',
         [(page - 1) * 25]
       );
       return reply({ tickets: result.rows.slice(0, 25), hasNext: result.rows.length > 25 });

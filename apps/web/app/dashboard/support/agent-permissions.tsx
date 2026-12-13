@@ -16,6 +16,7 @@ const permissions = new Map([
   ['usage:read', 'Current resource usage, limits, reservations and remaining capacity'],
   ['payments:read', 'Recorded payment amounts, currencies, dates and invoice IDs'],
   ['billing:read', 'Invoice IDs, amounts, payments, credits, balances and dates'],
+  ['tickets:escalate', 'Escalate one open case for human review. No access to messages.'],
   ['tickets:read', 'Ticket IDs, categories, routing, priority, status and dates'],
   [
     'health:read',
@@ -23,6 +24,7 @@ const permissions = new Map([
   ]
 ]);
 export default function AgentPermissions({
+  tickets,
   pending,
   tenant,
   staff,
@@ -32,9 +34,18 @@ export default function AgentPermissions({
   tenant: string;
   staff: boolean;
   owner: boolean;
+  tickets: { id: string; subject: string; revision: string }[];
   agents: Agent[];
   pending:
-    { id: string; name: string; purpose: string; expires_at: string; agent_id: string }[] | null;
+    | {
+        id: string;
+        name: string;
+        purpose: string;
+        ticket_id?: string;
+        expires_at: string;
+        agent_id: string;
+      }[]
+    | null;
 }) {
   const [secret, setSecret] = useState(''),
     [notice, setNotice] = useState(''),
@@ -81,9 +92,11 @@ export default function AgentPermissions({
       });
       if (!r.ok) {
         setNotice(
-          r.status === 404
-            ? 'Access is no longer available. Refresh the list.'
-            : 'Request declined. Check your permissions and retry.'
+          r.status === 409
+            ? 'The ticket changed. Review it again before authorizing.'
+            : r.status === 404
+              ? 'Access is no longer available. Refresh the list.'
+              : 'Request declined. Check your permissions and retry.'
         );
         router.refresh();
         return;
@@ -126,9 +139,9 @@ export default function AgentPermissions({
     <details className="panel">
       <summary>External support agent access</summary>
       <p>
-        New credentials last one hour. Each customer read requires a single-use owner grant for one
-        permission, valid for up to five minutes. Invoice, payment and ticket requests return up to
-        20 records per grant. Never paste grants into a chat.
+        New credentials last one hour. Each customer operation requires a single-use owner grant for
+        one permission, valid for up to five minutes. Invoice, payment and ticket requests return up
+        to 20 records per grant. Never paste grants into a chat.
       </p>
       {staff && (
         <form
@@ -182,26 +195,80 @@ export default function AgentPermissions({
             {a.replaces_id && <p style={{ overflowWrap: 'anywhere' }}>Replaces {a.replaces_id}</p>}
             {!a.revoked_at && (
               <div className="actions">
-                {owner && !a.expired && permissions.has(a.scope) && (
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          'Allow ' +
-                            a.name +
-                            ' (' +
-                            a.id +
-                            ') one read? ' +
-                            permissions.get(a.scope)
+                {owner &&
+                  !a.expired &&
+                  a.scope === 'tickets:escalate' &&
+                  (tickets.length ? (
+                    <form
+                      className="stack"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const selected = new FormData(e.currentTarget).get('target');
+                        const ticket = tickets.find((t) => t.id === selected);
+                        if (
+                          ticket &&
+                          window.confirm(
+                            'Allow ' +
+                              a.name +
+                              ' (' +
+                              a.id +
+                              ') to escalate "' +
+                              ticket.subject +
+                              '" (' +
+                              ticket.id +
+                              ') once? This changes the case status and records a visible update.'
+                          )
                         )
-                      )
-                        void send('grant', { agentId: a.id, consent: true, purpose: a.scope });
-                    }}
-                  >
-                    Authorize one read
-                  </button>
-                )}
+                          void send('grant', {
+                            agentId: a.id,
+                            purpose: a.scope,
+                            consent: true,
+                            ticketId: ticket.id,
+                            revision: ticket.revision
+                          });
+                      }}
+                    >
+                      <label>
+                        Eligible ticket on this page
+                        <select name="target" required defaultValue="">
+                          <option disabled value="">
+                            Choose a case
+                          </option>
+                          {tickets.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.subject} · {t.id.slice(0, 8)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button disabled={busy || !!secret}>Authorize one escalation</button>
+                    </form>
+                  ) : (
+                    <p>No eligible tickets on this page.</p>
+                  ))}
+                {owner &&
+                  !a.expired &&
+                  a.scope !== 'tickets:escalate' &&
+                  permissions.has(a.scope) && (
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            'Allow ' +
+                              a.name +
+                              ' (' +
+                              a.id +
+                              ') one read? ' +
+                              permissions.get(a.scope)
+                          )
+                        )
+                          void send('grant', { agentId: a.id, consent: true, purpose: a.scope });
+                      }}
+                    >
+                      Authorize one read
+                    </button>
+                  )}
                 {staff && (
                   <button
                     disabled={busy || !!secret}
@@ -286,6 +353,7 @@ export default function AgentPermissions({
             pending.map((g) => (
               <article key={g.id}>
                 <strong>{g.name}</strong> · {g.purpose}
+                {g.ticket_id && <p style={{ overflowWrap: 'anywhere' }}>Ticket {g.ticket_id}</p>}
                 <p style={{ overflowWrap: 'anywhere' }}>{g.agent_id}</p>
                 <p>Expires {new Date(g.expires_at).toISOString()}</p>
                 <button

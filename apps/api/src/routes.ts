@@ -533,7 +533,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     );
   }
   const accountRead = url.pathname.match(
-    /^\/v1\/agents\/customers\/CUS-([^/]+)\/(account|billing|tickets|health|payments|usage)$/i
+    /^\/v1\/agents\/customers\/CUS-([^/]+)\/(account|billing|tickets|tickets\/escalate|health|payments|usage)$/i
   );
   if (accountRead) {
     if (r.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);

@@ -1902,6 +1902,118 @@ live('HTTP security integration', () => {
     expect(view.feedback).toHaveLength(1);
     expect(view.ticket.priority).toBe('high');
   });
+  it('restricts escalation to one approved unchanged ticket under concurrent redemption', async () => {
+    const auth = new AuthenticationService(db);
+    const user = await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Delegated reads'
+    );
+    const principal = (await auth.principal(user!.token))!;
+    const workspace = [...principal.memberships.keys()][0]!;
+    const scope = { tenantId: workspace, userId: principal.userId };
+    const email = crypto.randomUUID() + '@example.invalid',
+      password = crypto.randomUUID();
+    await db.query('INSERT INTO users(email,password_hash,is_super_admin) VALUES($1,$2,true)', [
+      email,
+      await hashPassword(password)
+    ]);
+    const admin = (await auth.login(email, password))!;
+    const manage = (op: string, data?: unknown, actor = user!) =>
+      handler(
+        request('/v1/tenants/' + workspace + '/support-access/' + op, {
+          headers: { cookie: 'session=' + actor.token + '; csrf=x', 'x-csrf-token': 'x' },
+          ...(data ? { method: 'POST', body: JSON.stringify(data) } : {})
+        })
+      );
+
+    const purpose = 'tickets:escalate';
+    const issued = await manage('agents', { name: 'Escalation service', scope: purpose }, admin);
+    expect(issued.status).toBe(201);
+    const agent = await issued.json();
+    const ticket = await db.withTenantScope(
+      scope,
+      async (c) =>
+        (
+          await c.query(
+            "INSERT INTO support_tickets(tenant_id,opened_by,request_id,subject,description,category) VALUES(app_tenant_id(),app_user_id(),gen_random_uuid(),'Case','Private','technical') RETURNING id,updated_at::text AS revision"
+          )
+        ).rows[0]
+    );
+    if (!ticket) throw Error('Missing escalation fixture');
+    const grant = {
+      agentId: agent.id,
+      consent: true,
+      purpose,
+      ticketId: ticket.id,
+      revision: ticket.revision
+    };
+    expect((await manage('grant', { ...grant, consent: false })).status).toBe(400);
+    expect((await manage('grant', { ...grant, ticketId: crypto.randomUUID() })).status).toBe(409);
+    expect((await manage('grant', grant, admin)).status).toBe(403);
+    const issue = async () => {
+      const r = await manage('grant', grant);
+      expect(r.status).toBe(201);
+      return (await r.json()).verificationToken;
+    };
+    const call = (verificationToken: string, id = workspace, extra = {}, op = 'tickets/escalate') =>
+      handler(
+        request('/v1/agents/customers/CUS-' + id + '/' + op, {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + agent.credential, 'x-forwarded-for': workspace },
+          body: JSON.stringify({ verificationToken, ...extra })
+        })
+      );
+    const stale = await issue();
+    await db.withTenantScope(scope, async (c) => {
+      await c.query(
+        'UPDATE support_tickets SET updated_at=clock_timestamp() WHERE tenant_id=app_tenant_id() AND id=$1',
+        [ticket.id]
+      );
+    });
+    expect((await call(stale)).status).toBe(409);
+    expect((await manage('grant', grant)).status).toBe(409);
+    const current = await db.withTenantScope(
+      scope,
+      async (c) =>
+        (
+          await c.query(
+            'SELECT updated_at::text AS revision FROM support_tickets WHERE tenant_id=app_tenant_id() AND id=$1',
+            [ticket.id]
+          )
+        ).rows[0]
+    );
+    if (!current) throw Error('Missing updated escalation fixture');
+    grant.revision = current.revision;
+    const key = await issue();
+    expect((await call(key, crypto.randomUUID())).status).toBe(403);
+    expect((await call(key, workspace, { ticketId: ticket.id })).status).toBe(403);
+    expect((await call(key, workspace, {}, 'tickets')).status).toBe(403);
+    const results = await Promise.all([call(key), call(key)]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 403]);
+    expect(await results.find((r) => r.status === 201)!.json()).toEqual({
+      ticketId: ticket.id,
+      status: 'escalated'
+    });
+    expect((await call(key)).status).toBe(403);
+    await db.withTenantScope(scope, async (c) => {
+      expect(
+        (
+          await c.query(
+            'SELECT status FROM support_updates WHERE tenant_id=app_tenant_id() AND ticket_id=$1',
+            [ticket.id]
+          )
+        ).rows
+      ).toEqual([{ status: 'escalated' }]);
+      expect(
+        (
+          await c.query(
+            "SELECT action FROM audit_logs WHERE tenant_id=app_tenant_id() AND action IN ('support.escalated','support_agent.ticket_escalated')"
+          )
+        ).rows
+      ).toHaveLength(2);
+    });
+  });
   it('isolates delegated invoice, ticket and health projections and revokes outstanding reads after reload', async () => {
     const auth = new AuthenticationService(db);
     const user = await auth.register(
