@@ -1,3 +1,4 @@
+import { listLeads, editLead } from './lead-management.js';
 import { z } from 'zod';
 import { eventSettings } from './event-delivery.js';
 import { manageMcp, oauth } from './mcp-auth.js';
@@ -1853,18 +1854,13 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     if (!tenantId || (!principal.isSuperAdmin && !principal.memberships.has(tenantId)))
       return json({ error: 'FORBIDDEN' }, 403);
     const access = { tenantId, userId: principal.userId };
+
+    if ((leads || lead) && !uuidPattern.test(tenantId))
+      return json({ error: 'INVALID_INPUT' }, 400);
     if (r.method === 'GET' && leads) {
-      const q = url.searchParams.get('q')?.trim() ?? '';
-      return json(
-        await s.database.withTenantScope(access, (c) =>
-          c
-            .query(
-              "SELECT id,email,name,consented_at,status,notes,created_at FROM leads WHERE ($1='' OR email ILIKE '%' || $1 || '%' OR name ILIKE '%' || $1 || '%') ORDER BY created_at DESC LIMIT 100",
-              [q]
-            )
-            .then((x) => x.rows)
-        )
-      );
+      if (await limited('lead-list:' + principal.userId, 100))
+        return json({ error: 'RATE_LIMITED' }, 429);
+      return s.database.withTenantScope(access, (c) => listLeads(c, url.searchParams));
     }
     if (r.method === 'GET' && handoffs)
       return json(
@@ -1876,24 +1872,19 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
             .then((x) => x.rows)
         )
       );
-    if (!csrf(r) || (await limited('lead-handoff', 30)))
-      return json({ error: 'CSRF_INVALID' }, 403);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('lead-handoff', 30)) return json({ error: 'RATE_LIMITED' }, 429);
     const value = body as {
       status?: string;
       notes?: string;
       assignedTo?: string | null;
       conversationId?: string;
     };
+
     if (r.method === 'PATCH' && lead) {
-      if (!['new', 'contacted', 'qualified', 'closed'].includes(value.status ?? ''))
-        return json({ error: 'INVALID_INPUT' }, 400);
-      const result = await s.database.withTenantScope(access, (c) =>
-        c.query(
-          'UPDATE leads SET status=$1,notes=COALESCE($2,notes),updated_at=now() WHERE id=$3 AND tenant_id=app_tenant_id() RETURNING id,status,notes',
-          [value.status, value.notes?.slice(0, 4000) ?? null, lead[2]]
-        )
-      );
-      return result.rows[0] ? json(result.rows[0]) : json({ error: 'NOT_FOUND' }, 404);
+      const id = lead[2]!;
+      if (!uuidPattern.test(id)) return json({ error: 'INVALID_INPUT' }, 400);
+      return s.database.withTenantScope(access, (c) => editLead(c, id, body));
     }
     if (r.method === 'POST' && handoffs) {
       if (!value.conversationId) return json({ error: 'INVALID_INPUT' }, 400);

@@ -2,6 +2,8 @@
 import { PageIntro } from '../page-intro';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 type Lead = {
   id: string;
@@ -10,20 +12,36 @@ type Lead = {
   consented_at: string;
   status: string;
   notes: string;
+  revision: number;
+  follow_up: string | null;
+  conversation_id: string | null;
+  demos: number;
+  converted_at: string | null;
+  history: { at: string; status: string; followUp: string | null }[];
 };
 export default function LeadsManager({
   tenantId,
-  initialLeads
+  initialLeads,
+  hasNext,
+  query
 }: {
   tenantId: string;
   initialLeads: Lead[];
+  hasNext: boolean;
+  query: string;
 }) {
-  const [leads, setLeads] = useState(initialLeads);
-  const [q, setQ] = useState('');
+  const router = useRouter(),
+    filters = new URLSearchParams(query),
+    page = Number(filters.get('page'));
+  function href(n: number) {
+    const params = new URLSearchParams(query);
+    params.set('page', String(n));
+    return '/dashboard/leads?' + params;
+  }
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(''),
     [notice, setNotice] = useState('');
-  async function update(lead: Lead, status: string, notes: string) {
+  async function update(lead: Lead, status: string, notes: string, followUp: string) {
     if (saving) return;
     setSaving(lead.id);
     setError('');
@@ -32,14 +50,17 @@ export default function LeadsManager({
       const r = await tenantFetch(`/api/tenants/${tenantId}/leads/${lead.id}`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ status, notes })
+        body: JSON.stringify({ status, notes, followUp: followUp || null, revision: lead.revision })
       });
       if (!r.ok) {
-        setError('Unable to save lead.');
+        setError(
+          r.status === 409
+            ? 'Another operator edited this lead. Copy your notes and reload before retrying.'
+            : 'Unable to save lead. Check the date and notes.'
+        );
         return;
       }
-      const next = await r.json();
-      setLeads((rows) => rows.map((x) => (x.id === lead.id ? { ...x, ...next } : x)));
+      router.refresh();
       setNotice('Lead saved.');
     } catch {
       setError('Could not save this lead. Try again.');
@@ -47,9 +68,6 @@ export default function LeadsManager({
       setSaving('');
     }
   }
-  const shown = leads.filter((x) =>
-    `${x.email ?? ''} ${x.name ?? ''}`.toLowerCase().includes(q.toLowerCase())
-  );
   return (
     <main className="page">
       <PageIntro
@@ -58,32 +76,94 @@ export default function LeadsManager({
         section="Inbox"
         icon="leads"
       />
-      <label>
-        Search leads
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search leads" />
-      </label>
+
+      <form className="panel stack">
+        <label>
+          Search leads
+          <input
+            name="q"
+            maxLength={160}
+            defaultValue={filters.get('q') ?? ''}
+            placeholder="Name or email"
+          />
+        </label>
+        <label>
+          Status
+          <select name="status" defaultValue={filters.get('status') ?? ''}>
+            <option value="">Any status</option>
+            {['new', 'contacted', 'qualified', 'closed'].map((s) => (
+              <option key={s}>{s}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Segment
+          <select name="follow" defaultValue={filters.get('follow') ?? ''}>
+            <option value="">All leads</option>
+            <option value="due">Due today or overdue (UTC)</option>
+            <option value="scheduled">Scheduled follow-up</option>
+            <option value="converted">Demo converted</option>
+          </select>
+        </label>
+        <div className="actions">
+          <button>Filter leads</button>
+          <Link href="/dashboard/leads">Clear filters</Link>
+        </div>
+      </form>
+      <nav className="actions" aria-label="Lead pages">
+        {page > 1 && <Link href={href(page - 1)}>Previous leads</Link>}
+        <span>Page {page}</span>
+        {hasNext && <Link href={href(page + 1)}>Next leads</Link>}
+      </nav>
       {error && (
         <p className="error" role="alert">
           {error}
         </p>
       )}
       {notice && <p role="status">{notice}</p>}
-      {!shown.length && <p className="panel">No leads match this search.</p>}
+      {!initialLeads.length && <p className="panel">No leads match this search.</p>}
       <div className="table">
-        {shown.map((l) => (
-          <div key={l.id}>
+        {initialLeads.map((l) => (
+          <div key={l.id + ':' + l.revision}>
             <span>
-              <b>{l.name ?? l.email}</b>
-              <small>
+              <b style={{ overflowWrap: 'anywhere' }}>{l.name ?? l.email}</b>
+              <small style={{ overflowWrap: 'anywhere' }}>
                 {l.email ?? 'Name only'} · consented {new Date(l.consented_at).toLocaleString()}
               </small>
+              <small>
+                Demos · {l.demos}
+                {l.converted_at ? ' · Converted ' + l.converted_at.slice(0, 10) : ''}
+              </small>
+              {l.conversation_id && (
+                <Link href={'/dashboard/conversations?conversation=' + l.conversation_id}>
+                  Open conversation
+                </Link>
+              )}
+              {l.history.length > 0 && (
+                <details>
+                  <summary>Recent changes</summary>
+                  <ol>
+                    {l.history.map((h, i) => (
+                      <li key={i}>
+                        {h.at.slice(0, 16).replace('T', ' ')} · {h.status}
+                        {h.followUp ? ' · Follow-up ' + h.followUp : ''}
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              )}
             </span>
             <form
               className="stack"
               onSubmit={(e) => {
                 e.preventDefault();
                 const data = new FormData(e.currentTarget);
-                void update(l, String(data.get('status')), String(data.get('notes')));
+                void update(
+                  l,
+                  String(data.get('status')),
+                  String(data.get('notes')),
+                  String(data.get('followUp'))
+                );
               }}
             >
               <label>
@@ -98,6 +178,11 @@ export default function LeadsManager({
                   <option value="qualified">Qualified</option>
                   <option value="closed">Closed</option>
                 </select>
+              </label>
+              <label>
+                Follow-up date (UTC)
+                <input type="date" name="followUp" defaultValue={l.follow_up ?? ''} />
+                <small>Closing a lead clears its follow-up date.</small>
               </label>
               <button disabled={Boolean(saving)}>
                 {saving === l.id ? 'Saving…' : 'Save lead'}

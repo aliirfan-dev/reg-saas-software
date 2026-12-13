@@ -3280,6 +3280,77 @@ live('HTTP security integration', () => {
       ).status
     ).toBe(400);
   });
+
+  it('segments the entire CRM, serializes lead edits and shields private history across tenants', async () => {
+    const auth = new AuthenticationService(db),
+      session = (await auth.register(
+        crypto.randomUUID() + '@example.invalid',
+        crypto.randomUUID(),
+        'CRM test'
+      ))!;
+    const who = (await auth.principal(session.token))!,
+      tenantId = [...who.memberships.keys()][0]!,
+      scope = { tenantId, userId: who.userId };
+    const id = await db.withTenantScope(scope, async (c) => {
+      const r = await c.query(
+        "INSERT INTO leads(tenant_id,name,consented_at,created_at) SELECT app_tenant_id(),'Prospect '||g,now(),now()-g*interval '1 second' FROM generate_series(1,105) g RETURNING id,name"
+      );
+      return r.rows.find((l) => l.name === 'Prospect 105')!.id;
+    });
+    const call = (suffix: string, input?: unknown, target = tenantId, csrf = 'yes') =>
+      handler(
+        request('/v1/tenants/' + target + '/leads' + suffix, {
+          headers: { cookie: 'session=' + session.token + '; csrf=yes', 'x-csrf-token': csrf },
+          ...(input ? { method: 'PATCH', body: JSON.stringify(input) } : {})
+        })
+      );
+    expect(await (await call('')).json()).toHaveLength(100);
+    expect((await (await call('?page=6')).json()).items).toHaveLength(5);
+    expect((await call('?page=0')).status).toBe(400);
+    expect((await call('?page=1&status=unknown')).status).toBe(400);
+    expect((await (await call('?page=1&q=105')).json()).items[0]).toMatchObject({
+      id,
+      revision: 0
+    });
+    const payload = {
+      revision: 0,
+      status: 'qualified',
+      notes: 'private fixture notes',
+      followUp: '2020-01-01'
+    };
+    const path = '/' + id;
+    expect((await call(path, payload, other)).status).toBe(403);
+    expect((await call(path, payload, tenantId, 'wrong')).status).toBe(403);
+    expect((await call(path, { ...payload, notes: 42 })).status).toBe(400);
+    expect((await call(path, { ...payload, followUp: '2026-02-30' })).status).toBe(400);
+    expect(
+      (
+        await Promise.all([
+          call(path, payload),
+          call(path, { ...payload, notes: 'conflicting notes' })
+        ])
+      )
+        .map((r) => r.status)
+        .sort()
+    ).toEqual([200, 409]);
+    const rows = await (await call('?page=1&status=qualified&follow=due')).json();
+    expect(rows.items).toHaveLength(1);
+    expect(rows.items[0]).toMatchObject({ id, revision: 1, follow_up: '2020-01-01' });
+    expect(rows.items[0].history).toHaveLength(1);
+    expect((await call(path, { status: 'closed', revision: 1 })).status).toBe(200);
+    expect((await (await call('?page=1&follow=due')).json()).items).toHaveLength(0);
+    const history = (await (await call('?page=1&status=closed')).json()).items[0].history;
+    expect(history.map((h: { status: string }) => h.status)).toEqual(['closed', 'qualified']);
+    expect(JSON.stringify(history)).not.toContain('notes');
+    await db.withTenantScope(scope, async (c) => {
+      const logs = await c.query(
+        "SELECT metadata FROM audit_logs WHERE tenant_id=app_tenant_id() AND target_id=$1 AND action='lead.updated'",
+        [id]
+      );
+      expect(logs.rows).toHaveLength(2);
+      expect(JSON.stringify(logs.rows)).not.toContain('notes');
+    });
+  });
   it('requires explicit lead consent and isolates the resulting tenant lead', async () => {
     const email = crypto.randomUUID() + '@example.invalid';
     const submit = (consent: unknown) =>

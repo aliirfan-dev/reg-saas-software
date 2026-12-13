@@ -230,6 +230,9 @@ try {
     await fixtureClient.query(
       "INSERT INTO support_tickets(tenant_id,opened_by,request_id,subject,description,category) VALUES(app_tenant_id(),app_user_id(),gen_random_uuid(),'Escalation fixture','Browser acceptance','technical')"
     );
+    await fixtureClient.query(
+      "INSERT INTO leads(tenant_id,name,consented_at,created_at) SELECT app_tenant_id(),'Browser prospect '||g,now(),now()-g*interval '1 minute' FROM generate_series(1,21) g"
+    );
     const provider = await fixtureClient.query(
       "INSERT INTO provider_credentials(tenant_id,kind,provider,model,encrypted_secret,encryption_key_id) VALUES(app_tenant_id(),'chat','gemini','browser-fixture-model',decode('00','hex'),'aes-256-gcm-v1') RETURNING id"
     );
@@ -1412,6 +1415,39 @@ try {
     );
   await clickControl('Indexing checklist');
   await hasText('Inspect the processing status before retrying.');
+  await navigate(app.origin + '/dashboard/leads');
+  await hasText('Next leads');
+  await clickControl('Next leads');
+  await hasText('Browser prospect 21');
+  await fill('textarea[name=notes]', 'Review onboarding');
+  await fill('input[name=followUp]', '2020-01-01');
+  await evaluate("document.querySelector('.table select[name=status]').value='qualified'");
+  await clickControl('Save lead');
+  await hasText('Lead saved.');
+  await hasText('Recent changes');
+  await fill('input[name=q]', 'prospect 21');
+  await evaluate("document.querySelector('select[name=follow]').value='due'");
+  await clickControl('Filter leads');
+  await until(() =>
+    evaluate(
+      "location.search.includes('follow=due')&&document.readyState==='complete'&&document.querySelector('textarea[name=notes]')?.value==='Review onboarding'"
+    )
+  );
+  await hasText('Browser prospect 21');
+  assert.equal(
+    await evaluate("document.querySelector('.table select[name=status]').value"),
+    'qualified'
+  );
+  await evaluate("document.querySelector('.table summary').click()");
+  await hasText('Follow-up 2020-01-01');
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'leads-' + width + '.png',
+      width === 390,
+      '.table'
+    );
   assert.deepEqual(browserErrors, [], 'No browser runtime errors');
   console.log(
     JSON.stringify({
