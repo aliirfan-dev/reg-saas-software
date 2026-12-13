@@ -18,6 +18,7 @@ const purposes = z.enum([
   'tickets:escalate',
   'health:read',
   'payments:read',
+  'crm:read',
   'usage:read'
 ]);
 const secret = () => randomBytes(32).toString('base64url');
@@ -252,6 +253,16 @@ export async function verifiedAccount(
     return response({ ticketId: grant.ticket_id, status: 'escalated' }, 201);
   }
   await record(c, grant.granted_by, 'support_agent.' + domain + '_read', agent.id);
+  if (domain === 'crm') {
+    const aggregate =
+      await c.query(`SELECT count(*) AS total,count(*) FILTER (WHERE status='new') AS "new",
+count(*) FILTER (WHERE status='contacted') AS contacted,count(*) FILTER (WHERE status='qualified') AS qualified,
+count(*) FILTER (WHERE status='closed') AS closed,
+count(*) FILTER (WHERE status<>'closed' AND follow_up <= (now() AT TIME ZONE 'UTC')::date) AS due,
+count(*) FILTER (WHERE EXISTS(SELECT 1 FROM prospect_demos d WHERE d.tenant_id=l.tenant_id AND d.lead_id=l.id AND d.converted_at IS NOT NULL)) AS converted
+FROM leads l WHERE l.tenant_id=app_tenant_id()`);
+    return response(aggregate.rows[0]);
+  }
   if (domain === 'health') return response(await customerHealth(c));
   if (domain === 'usage') return response(await capacitySummary(c));
   if (paged) {

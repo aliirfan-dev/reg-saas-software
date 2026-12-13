@@ -13,6 +13,7 @@ type Agent = {
 };
 const permissions = new Map([
   ['account:read', 'Account status, subscription and workspace counts'],
+  ['crm:read', 'Lead counts by stage, due follow-ups and demo conversions. No contacts or notes.'],
   ['usage:read', 'Current resource usage, limits, reservations and remaining capacity'],
   ['payments:read', 'Recorded payment amounts, currencies, dates and invoice IDs'],
   ['billing:read', 'Invoice IDs, amounts, payments, credits, balances and dates'],

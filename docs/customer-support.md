@@ -19,6 +19,7 @@ For each customer read, send a JSON body containing `verificationToken` from the
 | account:read  | account  | Workspace summary and setup indicators                                                                                                           |
 | billing:read  | billing  | Up to 20 invoice balances with payment and credit totals. Currency can be null for legacy items. Never infer a currency.                         |
 | tickets:read  | tickets  | Up to 20 ticket IDs, workflow status, routing and dates. No message text or user identifiers.                                                    |
+| crm:read      | crm      | One pipeline summary. Counts by stage, scheduled follow-ups due by today UTC, and distinct leads with a converted demo. No lead-level data.      |
 | health:read   | health   | Workspace aggregates including request trends, failures, ratings and subscription timing. PostgreSQL count and decimal strings retain precision. |
 | payments:read | payments | Recorded amounts, invoice and payment IDs, currency and creation time. Excludes private references.                                              |
 | usage:read    | usage    | Current headroom and entitlement status, including pending reservations. Null usage means no measured period.                                    |

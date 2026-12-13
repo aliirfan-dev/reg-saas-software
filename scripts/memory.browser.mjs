@@ -225,7 +225,7 @@ try {
          FROM generate_series(0,100) AS g`
     );
     await fixtureClient.query(
-      "INSERT INTO support_agents(tenant_id,name,token_hash,scope) SELECT app_tenant_id(),label,encode(digest(gen_random_uuid()::text,'sha256'),'hex'),permission FROM (VALUES('Invoice reviewer','billing:read'),('Case reviewer','tickets:read'),('Case responder','tickets:escalate'),('Success reviewer','health:read')) AS agents(label,permission)"
+      "INSERT INTO support_agents(tenant_id,name,token_hash,scope) SELECT app_tenant_id(),label,encode(digest(gen_random_uuid()::text,'sha256'),'hex'),permission FROM (VALUES('Invoice reviewer','billing:read'),('Case reviewer','tickets:read'),('Case responder','tickets:escalate'),('Success reviewer','health:read'),('Pipeline reviewer','crm:read')) AS agents(label,permission)"
     );
     await fixtureClient.query(
       "INSERT INTO support_tickets(tenant_id,opened_by,request_id,subject,description,category) VALUES(app_tenant_id(),app_user_id(),gen_random_uuid(),'Escalation fixture','Browser acceptance','technical')"
@@ -1077,6 +1077,25 @@ try {
       'escalation-' + width + '.png',
       width === 390,
       'details.panel article:has(select[name=target])'
+    );
+  await clickControl('Revoke grant');
+  await hasText('No pending grants.');
+  await evaluate('window.confirm=()=>true');
+  await evaluate(
+    "[...document.querySelectorAll('details.panel article')].find(row=>row.innerText.includes('Pipeline reviewer')).querySelector('button').click()"
+  );
+  await hasText('One crm:read request authorized.');
+  await clickControl('Hide and discard');
+  await openAccess();
+  await hasText('Revoke grant');
+  await hasText('Lead counts by stage, due follow-ups and demo conversions. No contacts or notes.');
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'crm-consent-' + width + '.png',
+      width === 390,
+      'details.panel article:has(button[type=button])'
     );
   await clickControl('Revoke grant');
   await hasText('No pending grants.');

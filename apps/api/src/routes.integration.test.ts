@@ -2258,7 +2258,12 @@ live('HTTP security integration', () => {
         [invoice]
       );
     });
-    for (const domain of ['payments', 'usage']) {
+    await db.withTenantScope(scope, (c) =>
+      c.query(
+        "INSERT INTO leads(tenant_id,name,email,consented_at,status,notes,follow_up) VALUES(app_tenant_id(),'Private lead','private@example.invalid',now(),'qualified','sensitive',current_date-1),(app_tenant_id(),'Closed',NULL,now(),'closed','sensitive',NULL)"
+      )
+    );
+    for (const domain of ['payments', 'usage', 'crm']) {
       const key = randomBytes(32).toString('base64url');
       const grant = randomBytes(32).toString('base64url');
       await db.withTenantScope(scope, (c) =>
@@ -2279,6 +2284,7 @@ live('HTTP security integration', () => {
         );
       expect((await read(other, domain)).status).toBe(403);
       expect((await read(workspace, 'billing')).status).toBe(403);
+      if (domain !== 'crm') expect((await read(workspace, 'crm')).status).toBe(403);
       const result = await read(workspace, domain);
       expect(result.status).toBe(200);
       const data = await result.json();
@@ -2297,6 +2303,17 @@ live('HTTP security integration', () => {
           currency: null,
           created_at: expect.any(String)
         });
+      } else if (domain === 'crm') {
+        expect(data).toEqual({
+          total: '2',
+          new: '0',
+          contacted: '0',
+          qualified: '1',
+          closed: '1',
+          due: '1',
+          converted: '0'
+        });
+        expect(JSON.stringify(data)).not.toContain('sensitive');
       } else expect(data.resources).toHaveLength(5);
       expect((await read(workspace, domain)).status).toBe(403);
     }
