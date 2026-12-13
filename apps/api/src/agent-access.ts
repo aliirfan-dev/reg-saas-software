@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { customerHealth } from './customer-health.js';
 import { randomBytes } from 'node:crypto';
 import { hashToken } from '@rag/security';
 import type { ScopedClient } from '@rag/database';
@@ -8,6 +10,7 @@ import type { ApiPrincipal } from './auth.js';
 const response = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: { 'cache-control': 'private, no-store' } });
 const fail = (error: string, status: number) => response({ error }, status);
+const purposes = z.enum(['account:read', 'billing:read', 'tickets:read', 'health:read']);
 const secret = () => randomBytes(32).toString('base64url');
 const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
 function record(c: ScopedClient, user: string, action: string, id: string) {
@@ -35,6 +38,18 @@ export async function manageAgentAccess(
         )
       ).rows
     );
+  if (method === 'GET' && op === 'grants') {
+    if (principal.memberships.get(tenant) !== 'client_owner') return fail('FORBIDDEN', 403);
+    return response(
+      (
+        await c.query(`SELECT g.id,g.purpose,g.expires_at,a.name,a.id AS agent_id
+      FROM support_grants g JOIN support_agents a ON (a.tenant_id,a.id)=(g.tenant_id,g.agent_id)
+      WHERE g.tenant_id=app_tenant_id() AND g.granted_by=app_user_id() AND g.expires_at>clock_timestamp()
+      AND g.revoked_at IS NULL AND g.consumed_at IS NULL AND a.revoked_at IS NULL
+      ORDER BY g.expires_at,g.id LIMIT 100`)
+      ).rows
+    );
+  }
   if (method !== 'POST') return fail('METHOD_NOT_ALLOWED', 405);
   if (op === 'agents') {
     if (!principal.isSuperAdmin) return fail('FORBIDDEN', 403);
@@ -43,7 +58,7 @@ export async function manageAgentAccess(
       !data.name.trim() ||
       data.name.length > 100 ||
       data.name.includes('\0') ||
-      (data.scope !== 'account:read' && data.scope !== 'knowledge:read')
+      (!purposes.safeParse(data.scope).success && data.scope !== 'knowledge:read')
     )
       return fail('INVALID_INPUT', 400);
     const key = secret();
@@ -61,7 +76,7 @@ export async function manageAgentAccess(
       return fail('INVALID_INPUT', 400);
     const row = (
       await c.query(
-        'UPDATE support_grants SET revoked_at=COALESCE(revoked_at,now()) WHERE tenant_id=app_tenant_id() AND granted_by=$1 AND id=$2 RETURNING agent_id',
+        'UPDATE support_grants SET revoked_at=COALESCE(revoked_at,now()) WHERE tenant_id=app_tenant_id() AND granted_by=$1 AND id=$2 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>clock_timestamp() RETURNING agent_id',
         [user, data.grantId]
       )
     ).rows[0];
@@ -83,14 +98,14 @@ export async function manageAgentAccess(
     await record(c, user, 'support_agent.revoked', row.id);
     return response({ revoked: true });
   }
-  if (op !== 'grant' || data.purpose !== 'account:read' || data.consent !== true)
+  if (op !== 'grant' || !purposes.safeParse(data.purpose).success || data.consent !== true)
     return fail('INVALID_INPUT', 400);
   if (principal.memberships.get(tenant) !== 'client_owner') return fail('FORBIDDEN', 403);
   const key = secret();
   const row = (
     await c.query(
-      "INSERT INTO support_grants(tenant_id,agent_id,granted_by,token_hash,purpose) SELECT tenant_id,id,$2,$3,'account:read' FROM support_agents WHERE tenant_id=app_tenant_id() AND id=$1 AND scope='account:read' AND revoked_at IS NULL RETURNING id,expires_at",
-      [data.agentId, user, hashToken(key)]
+      "INSERT INTO support_grants(tenant_id,agent_id,granted_by,token_hash,purpose) SELECT tenant_id,id,$2,$3,scope FROM support_agents WHERE tenant_id=app_tenant_id() AND id=$1 AND scope=$4 AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM tenants WHERE id=app_tenant_id() AND status NOT IN('suspended','cancelled','deleting')) FOR SHARE RETURNING id,expires_at",
+      [data.agentId, user, hashToken(key), data.purpose]
     )
   ).rows[0];
   if (!row) return fail('NOT_FOUND', 404);
@@ -98,7 +113,24 @@ export async function manageAgentAccess(
   return response({ grantId: row.id, expiresAt: row.expires_at, verificationToken: key }, 201);
 }
 
-export async function verifiedAccount(c: ScopedClient, bearer: string, verification: unknown) {
+export async function verifiedAccount(
+  c: ScopedClient,
+  bearer: string,
+  input: unknown,
+  domain: string
+) {
+  const purpose = purposes.safeParse(domain + ':read');
+  if (!purpose.success) return fail('AGENT_ACCESS_DENIED', 403);
+  const paged = domain === 'tickets' || domain === 'billing';
+  const parsed = z
+    .strictObject({
+      verificationToken: z.string(),
+      page: paged ? z.number().int().min(1).max(10000).optional() : z.never().optional()
+    })
+    .safeParse(input);
+  if (!parsed.success) return fail('AGENT_ACCESS_DENIED', 403);
+  const verification = parsed.data.verificationToken;
+  const offset = ((parsed.data.page ?? 1) - 1) * 20;
   if (
     !tokenFormat.test(bearer) ||
     typeof verification !== 'string' ||
@@ -107,8 +139,8 @@ export async function verifiedAccount(c: ScopedClient, bearer: string, verificat
     return fail('AGENT_ACCESS_DENIED', 403);
   const agent = (
     await c.query(
-      "SELECT id FROM support_agents WHERE tenant_id=app_tenant_id() AND token_hash=$1 AND scope='account:read' AND revoked_at IS NULL FOR SHARE",
-      [hashToken(bearer)]
+      'SELECT id FROM support_agents WHERE tenant_id=app_tenant_id() AND token_hash=$1 AND scope=$2 AND revoked_at IS NULL FOR SHARE',
+      [hashToken(bearer), purpose.data]
     )
   ).rows[0];
   if (!agent) return fail('AGENT_ACCESS_DENIED', 403);
@@ -119,12 +151,26 @@ export async function verifiedAccount(c: ScopedClient, bearer: string, verificat
  WHERE g.tenant_id=app_tenant_id() AND t.id=g.tenant_id AND t.status NOT IN ('suspended','cancelled','deleting')
  AND m.tenant_id=g.tenant_id AND m.user_id=g.granted_by AND m.role='client_owner' AND m.status='active'
  AND u.id=g.granted_by AND u.status='active'
- AND g.agent_id=$1 AND g.token_hash=$2 AND g.purpose='account:read' AND g.expires_at>clock_timestamp()
+ AND g.agent_id=$1 AND g.token_hash=$2 AND g.purpose=$3 AND g.expires_at>clock_timestamp()
  AND g.revoked_at IS NULL AND g.consumed_at IS NULL RETURNING g.granted_by`,
-      [agent.id, hashToken(verification)]
+      [agent.id, hashToken(verification), purpose.data]
     )
   ).rows[0];
   if (!grant) return fail('AGENT_ACCESS_DENIED', 403);
-  await record(c, grant.granted_by, 'support_agent.account_read', agent.id);
+  await record(c, grant.granted_by, 'support_agent.' + domain + '_read', agent.id);
+  if (domain === 'health') return response(await customerHealth(c));
+  if (paged) {
+    const rows = (
+      await c.query(
+        domain === 'billing'
+          ? `SELECT id,status,currency,amount_cents,paid_cents,credit_cents,outstanding_cents,due_at,paid_at,created_at
+       FROM billing_balances WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id DESC LIMIT 21 OFFSET $1`
+          : `SELECT id,status,category,department,priority,created_at,updated_at
+       FROM support_tickets WHERE tenant_id=app_tenant_id() ORDER BY created_at DESC,id DESC LIMIT 21 OFFSET $1`,
+        [offset]
+      )
+    ).rows;
+    return response({ items: rows.slice(0, 20), hasNext: rows.length > 20 });
+  }
   return response(await workspaceSummary(c));
 }

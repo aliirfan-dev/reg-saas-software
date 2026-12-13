@@ -210,6 +210,9 @@ try {
               now()+interval '30 days',app_user_id(),app_user_id()
          FROM generate_series(0,100) AS g`
     );
+    await fixtureClient.query(
+      "INSERT INTO support_agents(tenant_id,name,token_hash,scope) SELECT app_tenant_id(),label,encode(digest(gen_random_uuid()::text,'sha256'),'hex'),permission FROM (VALUES('Invoice reviewer','billing:read'),('Case reviewer','tickets:read'),('Success reviewer','health:read')) AS agents(label,permission)"
+    );
     const provider = await fixtureClient.query(
       "INSERT INTO provider_credentials(tenant_id,kind,provider,model,encrypted_secret,encryption_key_id) VALUES(app_tenant_id(),'chat','gemini','browser-fixture-model',decode('00','hex'),'aes-256-gcm-v1') RETURNING id"
     );
@@ -988,6 +991,63 @@ try {
     false
   );
 
+  const openAccess = async () => {
+    await navigate(new URL('/dashboard/support', app).href);
+    await hasText('External support agent access');
+    await evaluate("document.querySelector('details.panel:has(article strong) summary').click()");
+    await hasText('Invoice reviewer');
+    await hasText('Case reviewer');
+    await hasText('Success reviewer');
+  };
+  await openAccess();
+  await evaluate('window.confirm=()=>true');
+  await evaluate(
+    "[...document.querySelectorAll('details.panel article')].find(row=>row.innerText.includes('Invoice reviewer')).querySelector('button').click()"
+  );
+  await hasText('One billing:read request authorized.');
+  await clickControl('Hide and discard');
+  await openAccess();
+  await hasText('Revoke grant');
+  assert.equal(
+    await evaluate("document.querySelectorAll('details.panel input[type=password]').length"),
+    0
+  );
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'grants-' + width + '.png',
+      width === 390,
+      'details.panel:has(article strong)'
+    );
+  await clickControl('Revoke grant');
+  await hasText('Access revoked.');
+  await hasText('No pending grants.');
+  await navigate(new URL('/dashboard/webhooks', app).href);
+  await hasText('Signed webhooks');
+  await until(() =>
+    evaluate(
+      "!!document.querySelector('select[name=event] option[value=\"support.escalated\"]') || [...document.querySelectorAll('select[name=event] option')].some(o=>o.value==='support.escalated')"
+    )
+  );
+  await fill('input[name=endpoint]', 'https://example.com/escalations');
+  await evaluate(
+    "(()=>{const e=document.querySelector('select[name=event]');e.value='support.escalated';e.dispatchEvent(new Event('change',{bubbles:true}))})()"
+  );
+  await clickControl('Subscribe');
+  await clickControl('Dismiss key');
+  await hasText('support.escalated · Enabled');
+  await evaluate('window.confirm=()=>true');
+  await clickControl('Pause');
+  await hasText('support.escalated · Paused');
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'events-' + width + '.png',
+      width === 390,
+      'form.stack'
+    );
   assert.deepEqual(browserErrors, [], 'No browser runtime errors');
   console.log(
     JSON.stringify({
@@ -1001,6 +1061,12 @@ try {
       runAnalytics:
         'verified persisted request, token, estimated cost, latency and failure metrics',
       screenshots: [
+        'grants-1440.png',
+        'events-1440.png',
+        'events-768.png',
+        'events-390.png',
+        'grants-768.png',
+        'grants-390.png',
         'memory-1440.png',
         'memory-768.png',
         'memory-390.png',

@@ -510,7 +510,9 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       }
     );
   }
-  const accountRead = url.pathname.match(/^\/v1\/agents\/customers\/CUS-([^/]+)\/account$/i);
+  const accountRead = url.pathname.match(
+    /^\/v1\/agents\/customers\/CUS-([^/]+)\/(account|billing|tickets|health)$/i
+  );
   if (accountRead) {
     if (r.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
     if (await limited('agent.account', 30)) return json({ error: 'RATE_LIMITED' }, 429);
@@ -519,12 +521,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     if (!uuidPattern.test(tenant) || !bearer) return json({ error: 'AGENT_ACCESS_DENIED' }, 403);
     return s.database.withTenantScope(
       { tenantId: tenant, userId: '00000000-0000-4000-8000-000000000000' },
-      (c) =>
-        verifiedAccount(
-          c,
-          bearer,
-          (body as { verificationToken?: unknown } | null)?.verificationToken
-        )
+      (c) => verifiedAccount(c, bearer, body, accountRead[2]!.toLowerCase())
     );
   }
   const token = cookieValue(r.headers.get('cookie') ?? undefined);
@@ -1618,7 +1615,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     );
   }
   const access = url.pathname.match(
-    /^\/v1\/tenants\/([^/]+)\/support-access\/(agents|grant|revoke-grant|revoke-agent)$/
+    /^\/v1\/tenants\/([^/]+)\/support-access\/(agents|grants|grant|revoke-grant|revoke-agent)$/
   );
   if (access) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);

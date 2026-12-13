@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDatabase, type Database } from '@rag/database';
 import { hashPassword, hashToken, encryptCredential } from '@rag/security';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { ProviderRegistry } from '@rag/rag';
 import { consumeEvent, deliverOne } from './event-delivery.js';
 import { workflows } from './workflows.js';
@@ -642,6 +643,43 @@ live('HTTP security integration', () => {
     await expect(consume()).rejects.toThrow('rollback');
     expect((await Promise.all([consume(), consume()])).sort()).toEqual(['applied', 'duplicate']);
     expect(apply).toHaveBeenCalledTimes(2);
+    expect(h.get('x-rag-schema')).toBe('1');
+    expect(info.events).toEqual(
+      expect.arrayContaining([
+        'support.escalated',
+        'invoice.created',
+        'payment.recorded',
+        'subscription.assigned',
+        'workflow.approve'
+      ])
+    );
+    expect((await call('subscribe', { ...sub, event: 'unknown.action' })).status).toBe(400);
+    for (const event of ['support.escalated', 'payment.recorded', 'workflow.approve']) {
+      expect((await call('subscribe', { ...sub, event })).status).toBe(200);
+      const emit = async (rollback: boolean) =>
+        db.withTenantScope(scope, async (c) => {
+          await c.query(
+            "INSERT INTO audit_logs(tenant_id,action,target_type,target_id,metadata) VALUES(app_tenant_id(),$1,'test',gen_random_uuid(),jsonb_build_object('private','hidden'))",
+            [event]
+          );
+          if (rollback) throw Error('aborted');
+        });
+      await expect(emit(true)).rejects.toThrow('aborted');
+      await emit(false);
+      const payloads = await sql(
+        "SELECT payload FROM webhook_deliveries WHERE tenant_id=app_tenant_id() AND state='pending'"
+      );
+      expect(payloads.rows).toHaveLength(1);
+      expect(payloads.rows[0]!.payload.action).toBe(event);
+      expect(Object.keys(payloads.rows[0]!.payload).sort()).toEqual([
+        'action',
+        'eventId',
+        'occurredAt',
+        'targetId',
+        'tenantId'
+      ]);
+      await deliverOne(db, workspace, async () => 204);
+    }
   });
   it('binds assistant approval to a revision and meters only authorized calls for that run', async () => {
     const auth = new AuthenticationService(db);
@@ -1825,6 +1863,120 @@ live('HTTP security integration', () => {
     expect(view.feedback).toHaveLength(1);
     expect(view.ticket.priority).toBe('high');
   });
+  it('isolates delegated invoice, ticket and health projections and revokes outstanding reads after reload', async () => {
+    const auth = new AuthenticationService(db);
+    const user = await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Delegated reads'
+    );
+    const principal = (await auth.principal(user!.token))!;
+    const workspace = [...principal.memberships.keys()][0]!;
+    const scope = { tenantId: workspace, userId: principal.userId };
+    const email = crypto.randomUUID() + '@example.invalid',
+      password = crypto.randomUUID();
+    await db.query('INSERT INTO users(email,password_hash,is_super_admin) VALUES($1,$2,true)', [
+      email,
+      await hashPassword(password)
+    ]);
+    const admin = (await auth.login(email, password))!;
+    const manage = (op: string, data?: unknown, actor = user!) =>
+      handler(
+        request('/v1/tenants/' + workspace + '/support-access/' + op, {
+          headers: { cookie: 'session=' + actor.token + '; csrf=x', 'x-csrf-token': 'x' },
+          ...(data ? { method: 'POST', body: JSON.stringify(data) } : {})
+        })
+      );
+    await db.withTenantScope(scope, async (c) => {
+      await c.query(
+        "INSERT INTO invoices(tenant_id,status,amount_cents,notes) VALUES(app_tenant_id(),'open',123,'private note')"
+      );
+      await c.query(
+        "INSERT INTO support_tickets(tenant_id,opened_by,request_id,subject,description,category) SELECT app_tenant_id(),app_user_id(),gen_random_uuid(),'private subject','private thread','technical' FROM generate_series(1,21)"
+      );
+    });
+    for (const domain of ['billing', 'tickets', 'health']) {
+      const purpose = domain + ':read';
+      const created = await manage('agents', { name: domain, scope: purpose }, admin);
+      expect(created.status).toBe(201);
+      const agent = await created.json();
+      const consent = { agentId: agent.id, consent: true, purpose };
+      expect((await manage('grant', { ...consent, purpose: 'account:read' })).status).toBe(404);
+      const issue = async () => {
+        const r = await manage('grant', consent);
+        expect(r.status).toBe(201);
+        return r.json();
+      };
+      const read = (token: string, extra = {}, target = workspace, op = domain) =>
+        handler(
+          request('/v1/agents/customers/CUS-' + target + '/' + op, {
+            method: 'POST',
+            headers: { authorization: 'Bearer ' + agent.credential, 'x-forwarded-for': workspace },
+            body: JSON.stringify({ verificationToken: token, ...extra })
+          })
+        );
+      const first = await issue();
+      const pending = await (await manage('grants')).json();
+      expect(pending).toMatchObject([{ id: first.grantId, purpose, agent_id: agent.id }]);
+      expect(Object.keys(pending[0]).sort()).toEqual([
+        'agent_id',
+        'expires_at',
+        'id',
+        'name',
+        'purpose'
+      ]);
+      expect((await manage('revoke-grant', { grantId: first.grantId })).status).toBe(200);
+      expect((await read(first.verificationToken)).status).toBe(403);
+      const { verificationToken } = await issue();
+      expect((await read(verificationToken, {}, other)).status).toBe(403);
+      expect((await read(verificationToken, {}, workspace, 'account')).status).toBe(403);
+      expect((await read(verificationToken, { page: 0 })).status).toBe(403);
+      expect((await read(verificationToken, { tenantId: other })).status).toBe(403);
+      const pair = await Promise.all([read(verificationToken), read(verificationToken)]);
+      expect(pair.map((x) => x.status).sort()).toEqual([200, 403]);
+      const data = await pair.find((x) => x.ok)!.json();
+      const spec = JSON.parse(readFileSync('docs/agent-api.openapi.json', 'utf8'));
+      const operation = spec.paths['/v1/agents/customers/{customerId}/' + domain].post;
+      expect(operation.summary).toContain(purpose);
+      const schema = operation.responses[200].content['application/json'].schema;
+      expect(Object.keys(data).sort()).toEqual([...schema.required].sort());
+      for (const entry of data.items ?? []) {
+        expect(Object.keys(entry).sort()).toEqual(
+          [...schema.properties.items.items.required].sort()
+        );
+      }
+      expect(JSON.stringify(data)).not.toContain('private');
+      if (domain === 'billing')
+        expect(data).toMatchObject({
+          items: [{ outstanding_cents: 123, currency: null }],
+          hasNext: false
+        });
+      if (domain === 'health') expect(data).toMatchObject({ open_cases: '21', requests: '0' });
+      if (domain === 'tickets') {
+        expect(data.items).toHaveLength(20);
+        expect(data.hasNext).toBe(true);
+        const next = await (await read((await issue()).verificationToken, { page: 2 })).json();
+        expect(next.items).toHaveLength(1);
+        expect(next.hasNext).toBe(false);
+        expect(data.items.map((x: { id: string }) => x.id)).not.toContain(next.items[0].id);
+      }
+      expect(await (await manage('grants')).json()).toEqual([]);
+      const last = await issue();
+      expect((await manage('revoke-agent', { agentId: agent.id }, admin)).status).toBe(200);
+      expect((await read(last.verificationToken)).status).toBe(403);
+    }
+    const audit = await db.withTenantScope(scope, (c) =>
+      c.query(
+        "SELECT action FROM audit_logs WHERE tenant_id=app_tenant_id() AND action LIKE 'support_agent.%_read'"
+      )
+    );
+    expect(audit.rows.map((row) => row.action).sort()).toEqual([
+      'support_agent.billing_read',
+      'support_agent.health_read',
+      'support_agent.tickets_read',
+      'support_agent.tickets_read'
+    ]);
+  }, 30000);
   it('requires scoped agent credentials and fresh owner consent for each external account read', async () => {
     const auth = new AuthenticationService(db);
     const session = await auth.login('http-owner@example.invalid', 'HTTP secure password');

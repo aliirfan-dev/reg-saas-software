@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 type Data = {
+  events: string[];
   subscriptions: {
     id: string;
     endpoint: string;
@@ -92,9 +93,9 @@ export default function Manager({ path, initial }: { path: string; initial: Data
           <label>
             Event
             <select name="event">
-              <option>support.opened</option>
-              <option>demo.converted</option>
-              <option>workflow.saved</option>
+              {data.events.map((event) => (
+                <option key={event}>{event}</option>
+              ))}
             </select>
           </label>
           <button disabled={busy || !!key}>Subscribe</button>
@@ -135,15 +136,17 @@ export default function Manager({ path, initial }: { path: string; initial: Data
             <p>
               {s.id} · Key version {s.key_version}
             </p>
-            <button
-              disabled={busy || !!key}
-              onClick={() => run(s.enabled ? 'disable' : 'enable', { id: s.id })}
-            >
-              {s.enabled ? 'Pause' : 'Enable'}
-            </button>
-            <button disabled={busy || !!key} onClick={() => run('rotate', { id: s.id })}>
-              Rotate key
-            </button>
+            <div className="actions">
+              <button
+                disabled={busy || !!key}
+                onClick={() => run(s.enabled ? 'disable' : 'enable', { id: s.id })}
+              >
+                {s.enabled ? 'Pause' : 'Enable'}
+              </button>
+              <button disabled={busy || !!key} onClick={() => run('rotate', { id: s.id })}>
+                Rotate key
+              </button>
+            </div>
           </article>
         ))}
       </section>
@@ -156,8 +159,9 @@ export default function Manager({ path, initial }: { path: string; initial: Data
         {data.deliveries.map((d) => (
           <article key={d.id}>
             <h3>
-              {d.state} · {data.subscriptions.find((s) => s.id === d.subscription_id)?.endpoint}
+              {d.state} · {data.subscriptions.find((s) => s.id === d.subscription_id)?.event_type}
             </h3>
+            <p>{data.subscriptions.find((s) => s.id === d.subscription_id)?.endpoint}</p>
             <p>
               {d.created_at} · {d.id}
             </p>

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "RAG+ external agent API",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/v1/agents/customers/{customerId}/account": {
@@ -286,6 +286,380 @@
           },
           "404": {
             "description": "No current published version"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/agents/customers/{customerId}/billing": {
+      "post": {
+        "operationId": "readVerifiedBilling",
+        "summary": "Consume one owner grant for billing:read",
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customerId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^CUS-[0-9A-Fa-f-]{36}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["verificationToken"],
+                "properties": {
+                  "verificationToken": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "writeOnly": true
+                  },
+                  "page": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10000,
+                    "default": 1
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Grant consumed. Newest records first. A new grant is required for every page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "created_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "currency": {
+                            "type": ["string", "null"],
+                            "pattern": "^[A-Z]{3}$"
+                          },
+                          "amount_cents": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "paid_cents": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "credit_cents": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "outstanding_cents": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "due_at": {
+                            "type": ["string", "null"],
+                            "format": "date-time"
+                          },
+                          "paid_at": {
+                            "type": ["string", "null"],
+                            "format": "date-time"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "status",
+                          "created_at",
+                          "currency",
+                          "amount_cents",
+                          "paid_cents",
+                          "credit_cents",
+                          "outstanding_cents",
+                          "due_at",
+                          "paid_at"
+                        ]
+                      }
+                    },
+                    "hasNext": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["items", "hasNext"]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid credentials, consent, membership or workspace"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/agents/customers/{customerId}/tickets": {
+      "post": {
+        "operationId": "readVerifiedTickets",
+        "summary": "Consume one owner grant for tickets:read",
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customerId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^CUS-[0-9A-Fa-f-]{36}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["verificationToken"],
+                "properties": {
+                  "verificationToken": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "writeOnly": true
+                  },
+                  "page": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10000,
+                    "default": 1
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Grant consumed. Newest records first. A new grant is required for every page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "created_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "category": {
+                            "type": "string"
+                          },
+                          "priority": {
+                            "type": "string"
+                          },
+                          "department": {
+                            "type": "string"
+                          },
+                          "updated_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "status",
+                          "created_at",
+                          "category",
+                          "priority",
+                          "department",
+                          "updated_at"
+                        ]
+                      }
+                    },
+                    "hasNext": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["items", "hasNext"]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid credentials, consent, membership or workspace"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/agents/customers/{customerId}/health": {
+      "post": {
+        "operationId": "readVerifiedHealth",
+        "summary": "Consume one owner grant for health:read",
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customerId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^CUS-[0-9A-Fa-f-]{36}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["verificationToken"],
+                "properties": {
+                  "verificationToken": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "writeOnly": true
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Grant consumed. Workspace activity in the last 30 days and prior request count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "asOf": {
+                      "type": "string"
+                    },
+                    "requests": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "prior_requests": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "failures": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "recorded_tokens": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "enabled_bots": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "disabled_bots": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "open_cases": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "escalated_cases": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "ratings": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "mean_rating": {
+                      "type": ["string", "null"]
+                    },
+                    "subscriptionStatus": {
+                      "type": "string"
+                    },
+                    "periodEndsAt": {
+                      "type": ["string", "null"],
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "asOf",
+                    "requests",
+                    "prior_requests",
+                    "failures",
+                    "recorded_tokens",
+                    "enabled_bots",
+                    "disabled_bots",
+                    "open_cases",
+                    "escalated_cases",
+                    "ratings",
+                    "mean_rating",
+                    "subscriptionStatus",
+                    "periodEndsAt"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid credentials, consent, membership or workspace"
           },
           "429": {
             "description": "Rate limited"

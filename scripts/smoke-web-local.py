@@ -187,6 +187,7 @@ def main():
             return p
         base = {"APP_BASE_URL":console,"API_BASE_URL":api}
         start(["node","--import","tsx","apps/api/src/server.ts"],{**env,**base,"NODE_ENV":"development",
+              "CREDENTIAL_ENCRYPTION_KEY":test_encryption_key,
               "API_BIND_HOST":"127.0.0.1","API_PORT":str(apiport),"STORAGE_DRIVER":"local",
               "MAIL_DRIVER":"development","LOCAL_STORAGE_PATH":str(directory/"storage"),
               "DATABASE_URL":"postgresql://rag_runtime:"+runtime_password+"@127.0.0.1:"+pgport+"/web_smoke",

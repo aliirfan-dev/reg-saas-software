@@ -5,13 +5,54 @@ import { decryptCredential, encryptCredential } from '@rag/security';
 import type { Database, ScopedClient } from '@rag/database';
 import { z } from 'zod';
 import { routableIPv4, websiteUrl } from './demo-website.js';
-const eventType = z.enum(['support.opened', 'demo.converted', 'workflow.saved']);
+const eventType = z.enum([
+  'support.opened',
+  'support.replied',
+  'support.in_progress',
+  'support.waiting_for_customer',
+  'support.escalated',
+  'support.resolved',
+  'support.closed',
+  'support.triaged',
+  'support.feedback',
+  'demo.created',
+  'demo.renew',
+  'demo.revoke',
+  'demo.purge',
+  'demo.converted',
+  'demo.accepted',
+  'workflow.saved',
+  'workflow.submitted',
+  'workflow.approve',
+  'workflow.cancel',
+  'workflow.archived',
+  'workflow.active',
+  'workflow.paused',
+  'workflow.restore',
+  'invoice.created',
+  'invoice.zero_balance_settled',
+  'invoice.credited',
+  'payment.recorded',
+  'payment.unconfirmed',
+  'subscription.assigned',
+  'subscription.settled',
+  'subscription.renewed',
+  'subscription.cancel-now',
+  'subscription.cancel-at-end',
+  'subscription.suspend',
+  'subscription.resume',
+  'subscription.enable-renewal-invoicing',
+  'subscription.disable-renewal-invoicing',
+  'customer.profile_updated',
+  'support_agent.revoked'
+]);
 const uuid = z.uuid();
 const json = (v: unknown, status = 200) =>
   Response.json(v, { status, headers: { 'cache-control': 'no-store' } });
 export async function eventSettings(c: ScopedClient, action: string, input: unknown) {
   if (action === 'list')
     return json({
+      events: eventType.options,
       subscriptions: (
         await c.query(
           'SELECT id,endpoint,event_type,key_version,enabled FROM webhook_subscriptions WHERE tenant_id=app_tenant_id() ORDER BY endpoint'
@@ -202,6 +243,7 @@ export async function deliverOne(db: Database, tenant: string, send = post) {
       'x-rag-delivery': row.id,
       'x-rag-subscription': row.subscription_id,
       'x-rag-version': version,
+      'x-rag-schema': '1',
       'x-rag-signature': signEvent(
         decryptCredential(row.encrypted_key),
         row.subscription_id,

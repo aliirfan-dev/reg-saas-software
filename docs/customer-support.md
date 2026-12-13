@@ -10,6 +10,19 @@ Workspace members open cases in **Support**. The case thread is shared with thei
 
 ## Server integration
 
+Migration 040 extends the single-purpose credential model. Existing account grants still cover only the original summary. Use one credential per purpose. Workspace owners can inspect their pending grants in Support after a reload and revoke individual grants. The GET endpoint `/v1/tenants/{tenantId}/support-access/grants` returns up to 100 of the caller's live grants, earliest expiry first, with no secret material. Grant issuance and consumption are rate limited.
+
+For each customer read, send a JSON body containing `verificationToken` from the approved integration channel. Billing and ticket reads may also specify integer `page` from 1 through 10000. Each request consumes a new grant on success. Pages are newest first and may shift if records arrive between requests. The following suffixes are relative to `POST /v1/agents/customers/{customerId}/`.
+
+| Purpose      | Suffix  | Returned data                                                                                                                                    |
+| ------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| account:read | account | Workspace summary and setup indicators                                                                                                           |
+| billing:read | billing | Up to 20 invoice balances with payment and credit totals. Currency can be null for legacy items. Never infer a currency.                         |
+| tickets:read | tickets | Up to 20 ticket IDs, workflow status, routing and dates. No message text or user identifiers.                                                    |
+| health:read  | health  | Workspace aggregates including request trends, failures, ratings and subscription timing. PostgreSQL count and decimal strings retain precision. |
+
+The same server-side exchange applies to trusted chat and voice backends. Do not expose the bearer or grant to a model. Denied verification returns 403 without revealing which check failed. No support credential authorizes a financial change.
+
 1. A Super Admin opens a client’s support page and issues a named account-read credential under **External support agent access**. Transfer it directly to the integration server's secret store. The UI displays it once. For rotation, provision the replacement, update the service, verify access and revoke the old agent.
 2. An authenticated workspace owner grants that specific agent one account read. The grant expires after five minutes. Transfer it through a trusted support channel to server-side integration code. Keep both credentials out of prompts, chat logs, analytics and URLs.
 3. From that server, POST to `/v1/agents/customers/{customerId}/account` over HTTPS with the agent credential in the Authorization bearer header and the verification token in the JSON request body. The [OpenAPI contract](agent-api.openapi.json) specifies the request and response.

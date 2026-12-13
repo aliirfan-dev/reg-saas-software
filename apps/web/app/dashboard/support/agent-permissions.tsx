@@ -3,7 +3,17 @@ import { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 type Agent = { id: string; name: string; scope: string; revoked_at: string | null };
+const permissions = new Map([
+  ['account:read', 'Account status, subscription and workspace counts'],
+  ['billing:read', 'Invoice IDs, amounts, payments, credits, balances and dates'],
+  ['tickets:read', 'Ticket IDs, categories, routing, priority, status and dates'],
+  [
+    'health:read',
+    'Usage trends, failures, chatbot and ticket counts, ratings and subscription status'
+  ]
+]);
 export default function AgentPermissions({
+  pending,
   tenant,
   staff,
   owner,
@@ -13,6 +23,8 @@ export default function AgentPermissions({
   staff: boolean;
   owner: boolean;
   agents: Agent[];
+  pending:
+    { id: string; name: string; purpose: string; expires_at: string; agent_id: string }[] | null;
 }) {
   const [secret, setSecret] = useState(''),
     [notice, setNotice] = useState(''),
@@ -33,7 +45,12 @@ export default function AgentPermissions({
         body: JSON.stringify(payload)
       });
       if (!r.ok) {
-        setNotice('Request declined. Check your permissions and retry.');
+        setNotice(
+          r.status === 404
+            ? 'Access is no longer available. Refresh the list.'
+            : 'Request declined. Check your permissions and retry.'
+        );
+        router.refresh();
         return;
       }
       const data = await r.json();
@@ -46,7 +63,9 @@ export default function AgentPermissions({
         setSecret(data.verificationToken);
         setGrantId(data.grantId);
         setNotice(
-          'One account read authorized. Expires ' +
+          'One ' +
+            payload.purpose +
+            ' request authorized. Expires ' +
             new Date(data.expiresAt).toLocaleTimeString() +
             '. Send only through the trusted integration channel.'
         );
@@ -68,8 +87,9 @@ export default function AgentPermissions({
     <details className="panel">
       <summary>External support agent access</summary>
       <p>
-        Each account read needs an active agent credential and a five-minute, single-use grant from
-        a workspace owner. Only account status, plan and workspace counts are shared.
+        Each customer read requires a five-minute, single-use owner grant for one permission.
+        Invoice and ticket requests return up to 20 records per grant. Never paste grants into a
+        chat.
       </p>
       {staff && (
         <form
@@ -89,7 +109,11 @@ export default function AgentPermissions({
           <label>
             Permission
             <select name="scope">
-              <option value="account:read">Verified account summary</option>
+              {Array.from(permissions, ([scope, label]) => (
+                <option key={scope} value={scope}>
+                  {label}
+                </option>
+              ))}
               <option value="knowledge:read">Published product knowledge</option>
             </select>
           </label>
@@ -100,18 +124,22 @@ export default function AgentPermissions({
       {agents.map((a) => (
         <article key={a.id}>
           <strong>{a.name}</strong> · {a.revoked_at ? 'Revoked' : a.scope}
+          <p>
+            Agent ID · <code style={{ overflowWrap: 'anywhere' }}>{a.id}</code>
+          </p>
+          {!a.revoked_at && <p>{permissions.get(a.scope) ?? 'Published product knowledge only'}</p>}
           {!a.revoked_at && (
             <div className="actions">
-              {owner && a.scope === 'account:read' && (
+              {owner && permissions.has(a.scope) && (
                 <button
                   disabled={busy}
                   onClick={() => {
                     if (
                       window.confirm(
-                        'Allow ' + a.name + ' to read this workspace’s account summary once?'
+                        'Allow ' + a.name + ' (' + a.id + ') one read? ' + permissions.get(a.scope)
                       )
                     )
-                      void send('grant', { agentId: a.id, consent: true, purpose: 'account:read' });
+                      void send('grant', { agentId: a.id, consent: true, purpose: a.scope });
                   }}
                 >
                   Authorize one read
@@ -162,7 +190,40 @@ export default function AgentPermissions({
           </button>
         </label>
       )}
-      {grantId && (
+      {owner && (
+        <section className="stack">
+          <h3>Pending grants you issued</h3>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => router.refresh()}
+          >
+            Refresh access
+          </button>
+          {!pending ? (
+            <p role="alert">Unable to load grants.</p>
+          ) : !pending.length ? (
+            <p>No pending grants.</p>
+          ) : (
+            pending.map((g) => (
+              <article key={g.id}>
+                <strong>{g.name}</strong> · {g.purpose}
+                <p style={{ overflowWrap: 'anywhere' }}>{g.agent_id}</p>
+                <p>Expires {new Date(g.expires_at).toISOString()}</p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void send('revoke-grant', { grantId: g.id })}
+                >
+                  Revoke grant
+                </button>
+              </article>
+            ))
+          )}
+        </section>
+      )}
+      {grantId && !pending && (
         <button disabled={busy} onClick={() => void send('revoke-grant', { grantId })}>
           Revoke last grant
         </button>

@@ -72,6 +72,13 @@ export default async function Support({
         })
       : null;
   const agents = directory?.ok ? await directory.json() : null;
+  const grants =
+    agents && owner
+      ? await fetch(api + '/v1/tenants/' + tenant + '/support-access/grants', {
+          headers,
+          cache: 'no-store'
+        })
+      : null;
   const data = (await response.json()) as {
     feedback: { rating: number; comment: string; created_at: string }[];
     tickets: Ticket[];
@@ -166,6 +173,8 @@ export default async function Support({
           />
           {agents && (
             <AgentPermissions
+              key={tenant}
+              pending={grants?.ok ? await grants.json() : null}
               tenant={tenant}
               owner={owner}
               staff={identity.isSuperAdmin}

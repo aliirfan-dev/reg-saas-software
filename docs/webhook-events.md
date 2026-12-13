@@ -1,0 +1,49 @@
+# Workspace event contract
+
+Owners select one event per HTTPS subscription under Webhooks. The workspace limit is 16 subscriptions. The authenticated GET at `/v1/tenants/{tenantId}/webhooks` returns the supported names in `events`. Subscribing does not backfill old events. Enabling delivery to a third party shares the tenant and target identifiers.
+
+Version 1 contains only `eventId`, `tenantId`, `action`, nullable `targetId` and `occurredAt`. New deliveries carry the advisory header `x-rag-schema: 1`. Validate the signed body independently. The key version in `x-rag-version` is separate. Compare the lowercase hex HMAC-SHA256 over the exact dot-joined subscription ID, delivery ID, key version, Unix timestamp in seconds and raw JSON string against `x-rag-signature`. See `consumeEvent` for the five-minute window, expected subscription and tenant checks, atomic delivery deduplication and conflicting payload rejection.
+
+An audit insertion queues the delivery in the originating transaction. Run `pnpm run events:tick` on a single scheduler with the worker environment. Each pass attempts one eligible delivery per active or trial tenant. Five attempts lead to a dead letter. Owners can rotate the signing key, pause delivery and manually replay dead letters. Investigate receiver authorization and delivery history before replaying. A payment event reports a local ledger change and cannot confirm an external card settlement.
+
+## Subscribable actions
+
+- `support.opened`
+- `support.replied`
+- `support.in_progress`
+- `support.waiting_for_customer`
+- `support.escalated`
+- `support.resolved`
+- `support.closed`
+- `support.triaged`
+- `support.feedback`
+- `demo.created`
+- `demo.renew`
+- `demo.revoke`
+- `demo.purge`
+- `demo.converted`
+- `demo.accepted`
+- `workflow.saved`
+- `workflow.submitted`
+- `workflow.approve`
+- `workflow.cancel`
+- `workflow.archived`
+- `workflow.active`
+- `workflow.paused`
+- `workflow.restore`
+- `invoice.created`
+- `invoice.zero_balance_settled`
+- `invoice.credited`
+- `payment.recorded`
+- `payment.unconfirmed`
+- `subscription.assigned`
+- `subscription.settled`
+- `subscription.renewed`
+- `subscription.cancel-now`
+- `subscription.cancel-at-end`
+- `subscription.suspend`
+- `subscription.resume`
+- `subscription.enable-renewal-invoicing`
+- `subscription.disable-renewal-invoicing`
+- `customer.profile_updated`
+- `support_agent.revoked`
