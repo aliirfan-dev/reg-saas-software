@@ -1222,6 +1222,7 @@ try {
     }
   }
   // Separate disposable operator, never elevate the customer session.
+  const colleague = randomUUID() + '@example.invalid';
   const adminPool = new Pool({ connectionString: databaseUrl.href, max: 1 });
   const operator = 'agent-operator-' + randomUUID() + '@example.invalid';
   const pass = randomUUID();
@@ -1230,6 +1231,10 @@ try {
     await adminPool.query(
       'INSERT INTO users(email,password_hash,is_super_admin) VALUES($1,$2,true)',
       [operator, await hashPassword(pass)]
+    );
+    await adminPool.query(
+      'INSERT INTO users(email,password_hash,is_super_admin) VALUES($1,$2,true)',
+      [colleague, await hashPassword(randomUUID())]
     );
   } finally {
     await adminPool.end();
@@ -1294,6 +1299,25 @@ try {
   await until(() =>
     evaluate("!document.body.innerText.includes('Acceptance operator · usage:read')")
   );
+  await clickControl('Escalation fixture');
+  await hasText('Update routing');
+  await evaluate(
+    "(()=>{const s=document.querySelector('select[name=assignment]');s.value='assign';s.dispatchEvent(new Event('change',{bubbles:true}))})()"
+  );
+  await until(() => evaluate("!!document.querySelector('input[name=operator]')"));
+  await fill('input[name=operator]', colleague);
+  await clickControl('Update routing');
+  await hasText('Assigned operator · ' + colleague);
+  await navigate(await evaluate('location.href'));
+  await hasText('Assigned operator · ' + colleague);
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'routing-' + width + '.png',
+      width === 390,
+      'section.panel:has(select[name=assignment])'
+    );
   assert.deepEqual(browserErrors, [], 'No browser runtime errors');
   console.log(
     JSON.stringify({

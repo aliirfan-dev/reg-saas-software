@@ -85,6 +85,7 @@ export default async function Support({
     tickets: Ticket[];
     hasNext: boolean;
     ticket: Ticket;
+    operator?: string | null;
     updates: {
       id: string;
       message: string;
@@ -142,6 +143,7 @@ export default async function Support({
           </section>
           <CaseActions
             tenant={tenant}
+            operator={data.operator ?? null}
             staff={identity.isSuperAdmin}
             ticket={data.ticket}
             hasFeedback={data.feedback.length > 0}

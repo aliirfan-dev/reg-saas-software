@@ -6,7 +6,7 @@ The customer reference is the canonical workspace UUID in uppercase with the pre
 
 Workspace owners can save business contact information. The profile revision protects concurrent edits. A contact phone starts unverified. Members can verify their own registered email using a six-digit code or a fragment link while signed in to the matching workspace. A new challenge supersedes the previous one. Codes and links share the same ten-minute expiry, five-attempt budget and single redemption. Mail delivery uses the configured application relay.
 
-Workspace members open cases in **Support**. The case thread is shared with their workspace. Customers can reply, escalate or close. Platform staff open **Clients → Support tickets**, reply, take or release an assignment, route it to a department, change its priority or mark it resolved. Resolved and closed cases accept one satisfaction rating per workspace user. Staff can see submitted feedback. Case text, personal contact fields and widget conversation transcripts are excluded from the external account response.
+Workspace members open cases in **Support**. The case thread is shared with their workspace. Customers can reply, escalate or close. Platform staff open **Clients → Support tickets**, reply, take or release an assignment, assign to an active platform operator by exact email, route it to a department, change its priority or mark it resolved. Resolved and closed cases accept one satisfaction rating per workspace user. Staff can see submitted feedback. Case text, personal contact fields and widget conversation transcripts are excluded from the external account response.
 
 ## Server integration
 

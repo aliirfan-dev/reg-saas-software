@@ -1864,6 +1864,29 @@ live('HTTP security integration', () => {
         })
       );
     expect((await Promise.all([route(), route()])).map((r) => r.status).sort()).toEqual([200, 409]);
+    const assign = (operator: string) =>
+      handler(
+        request(detail + '/triage', {
+          method: 'POST',
+          headers: { ...headers, cookie: 'session=' + staff!.token + '; csrf=ticket' },
+          body: JSON.stringify({ ...triage, revision: 1, assignment: 'assign', operator })
+        })
+      );
+    expect((await assign('http-owner@example.invalid')).status).toBe(409);
+    const colleague = crypto.randomUUID() + '@example.invalid';
+    await db.query(
+      "INSERT INTO users(email,password_hash,status,is_super_admin) VALUES($1,$2,'active',true)",
+      [colleague, await hashPassword(crypto.randomUUID())]
+    );
+    expect((await assign(colleague)).status).toBe(200);
+    expect((await assign(adminEmail)).status).toBe(409);
+    const routed = await (
+      await handler(request(detail, { headers: { cookie: 'session=' + staff!.token } }))
+    ).json();
+    expect(routed.operator).toBe(colleague);
+    expect(await (await handler(request(detail, { headers }))).json()).not.toHaveProperty(
+      'operator'
+    );
     const update = {
       requestId: crypto.randomUUID(),
       message: 'Please escalate',

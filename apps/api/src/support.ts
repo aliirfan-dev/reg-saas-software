@@ -47,6 +47,17 @@ export async function handleSupport(
     );
     return reply({
       ticket: item.rows[0],
+      ...(staff && item.rows[0].assigned_to
+        ? {
+            operator:
+              (
+                await client.query(
+                  "SELECT email FROM users WHERE id=$1 AND is_super_admin AND status='active'",
+                  [item.rows[0].assigned_to]
+                )
+              ).rows[0]?.email ?? null
+          }
+        : {}),
       feedback: feedback.rows,
       updates: updates.rows.slice(0, 50),
       hasOlder: updates.rows.length > 50

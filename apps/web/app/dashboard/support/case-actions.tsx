@@ -6,6 +6,7 @@ export default function CaseActions({
   tenant,
   ticket,
   staff,
+  operator,
   hasFeedback
 }: {
   tenant: string;
@@ -17,12 +18,14 @@ export default function CaseActions({
     triage_revision: number;
     assigned_to: string | null;
   };
+  operator: string | null;
   staff: boolean;
   hasFeedback: boolean;
 }) {
   const router = useRouter(),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState('');
+  const [assign, setAssign] = useState(false);
   const show = staff
     ? ticket.status !== 'closed'
     : !hasFeedback && ['resolved', 'closed'].includes(ticket.status);
@@ -33,6 +36,11 @@ export default function CaseActions({
         {ticket.department} · {ticket.priority} priority ·{' '}
         {ticket.assigned_to ? 'Assigned to platform support' : 'Unassigned'}
       </p>
+      {staff && ticket.assigned_to && (
+        <p style={{ overflowWrap: 'anywhere' }}>
+          Assigned operator · {operator ?? 'Unavailable. Reassign this case.'}
+        </p>
+      )}
       {show && (
         <form
           className="stack"
@@ -59,6 +67,12 @@ export default function CaseActions({
                   body: JSON.stringify(payload)
                 }
               );
+              if (r.status === 409 && (await r.json()).error === 'OPERATOR_UNAVAILABLE') {
+                setNotice(
+                  'No active platform operator matches that address. Check the email and try again.'
+                );
+                return;
+              }
               setNotice(
                 r.ok
                   ? 'Saved.'
@@ -94,12 +108,19 @@ export default function CaseActions({
               </label>
               <label>
                 Assignment
-                <select name="assignment">
+                <select name="assignment" onChange={(e) => setAssign(e.target.value === 'assign')}>
                   <option value="keep">Keep assignment</option>
                   <option value="take">Assign to me</option>
+                  <option value="assign">Assign by operator email</option>
                   <option value="release">Release assignment</option>
                 </select>
               </label>
+              {assign && (
+                <label>
+                  Platform operator email
+                  <input type="email" maxLength={254} required autoComplete="off" name="operator" />
+                </label>
+              )}
             </>
           ) : (
             <>

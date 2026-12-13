@@ -3,7 +3,8 @@ import { z } from 'zod';
 const triage = z.strictObject({
   priority: z.enum(['low', 'normal', 'high', 'urgent']),
   department: z.enum(['support', 'engineering', 'billing', 'privacy']),
-  assignment: z.enum(['take', 'keep', 'release']),
+  assignment: z.enum(['take', 'keep', 'release', 'assign']),
+  operator: z.email().max(254).optional(),
   revision: z.number().int().min(0).max(2147483646)
 });
 const feedback = z.strictObject({
@@ -37,10 +38,21 @@ export async function ticketAction(
     const v = check.data;
     if (row.triage_revision !== v.revision || row.status === 'closed')
       return reply({ error: 'TICKET_CHANGED' }, 409);
+    if ((v.assignment === 'assign') !== Boolean(v.operator))
+      return reply({ error: 'INVALID_INPUT' }, 400);
+    const target = v.operator
+      ? (
+          await c.query(
+            "SELECT id FROM users WHERE email=$1 AND is_super_admin AND status='active' FOR SHARE",
+            [v.operator.toLowerCase()]
+          )
+        ).rows[0]
+      : undefined;
+    if (v.operator && !target) return reply({ error: 'OPERATOR_UNAVAILABLE' }, 409);
     const update = (
       await c.query(
-        "UPDATE support_tickets SET priority=$2,department=$3,assigned_to=CASE $4 WHEN 'take' THEN app_user_id() WHEN 'release' THEN NULL ELSE assigned_to END,triage_revision=triage_revision+1,updated_at=now() WHERE tenant_id=app_tenant_id() AND id=$1 RETURNING priority,department,assigned_to,triage_revision",
-        [ticket, v.priority, v.department, v.assignment]
+        "UPDATE support_tickets SET priority=$2,department=$3,assigned_to=CASE $4 WHEN 'take' THEN app_user_id() WHEN 'assign' THEN $5::uuid WHEN 'release' THEN NULL ELSE assigned_to END,triage_revision=triage_revision+1,updated_at=now() WHERE tenant_id=app_tenant_id() AND id=$1 RETURNING priority,department,assigned_to,triage_revision",
+        [ticket, v.priority, v.department, v.assignment, target?.id ?? null]
       )
     ).rows[0]!;
     await c.query(
