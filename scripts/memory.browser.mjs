@@ -82,10 +82,24 @@ try {
   const browserErrors = [];
   let lastMemoryResponse;
   const memoryRequestIds = new Set();
+  const entries = new Set();
+  let recordedEntries = 0;
   const workflowRequestIds = new Set();
   let lastWorkflowResponse;
   socket.onmessage = (event) => {
     const packet = JSON.parse(event.data);
+    if (
+      packet.method === 'Network.requestWillBeSent' &&
+      packet.params.request.method === 'POST' &&
+      new URL(packet.params.request.url).pathname.endsWith('/workspace-entry')
+    )
+      entries.add(packet.params.requestId);
+    if (
+      packet.method === 'Network.responseReceived' &&
+      entries.has(packet.params.requestId) &&
+      packet.params.response.status === 200
+    )
+      recordedEntries++;
     if (packet.method === 'Runtime.exceptionThrown')
       browserErrors.push(packet.params.exceptionDetails.text);
     if (
@@ -1063,7 +1077,22 @@ try {
     );
   await clickControl('Revoke grant');
   await hasText('No pending grants.');
+  for (const path of ['/dashboard', '/dashboard/workspace']) {
+    const prior = recordedEntries;
+    await navigate(new URL(path, app).href);
+    await until(() => recordedEntries > prior, 'Workspace entry was not recorded');
+  }
   await navigate(new URL('/dashboard/workspace/health', app).href);
+  await hasText('Sessions observed in 30 days · 1');
+  await hasText('2 measured · median 100 ms · p95 118 ms');
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'observations-' + width + '.png',
+      width === 390,
+      '#observations'
+    );
   await hasText('Plan capacity');
   await hasText('Storage (bytes)');
   await hasText('Requests');

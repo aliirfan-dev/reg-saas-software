@@ -2779,6 +2779,30 @@ live('HTTP security integration', () => {
           headers: { cookie: 'session=' + session!.token }
         })
       );
+    const visit = (id: string, csrf = 'ok') =>
+      handler(
+        request('/v1/tenants/' + id + '/workspace-entry', {
+          method: 'POST',
+          headers: { cookie: 'session=' + session!.token + '; csrf=ok', 'x-csrf-token': csrf },
+          body: '{}'
+        })
+      );
+    expect((await visit(other)).status).toBe(403);
+    expect((await visit(tenantId, 'bad')).status).toBe(403);
+    expect((await (await get(tenantId)).json()).observations.sessions).toBe('0');
+    expect((await Promise.all([visit(tenantId), visit(tenantId)])).map((r) => r.status)).toEqual([
+      200, 200
+    ]);
+    const observed = (await (await get(tenantId)).json()).observations;
+    expect(observed.sessions).toBe('1');
+    expect(observed.previous).toBe('0');
+    expect(observed.series).toEqual([]);
+    expect(Object.keys(observed).sort()).toEqual(['last', 'previous', 'series', 'sessions']);
+    await db.withTenantScope({ tenantId: other, userId: principal.userId }, async (c) =>
+      expect(
+        (await c.query('SELECT * FROM workspace_entries WHERE tenant_id=$1', [tenantId])).rows
+      ).toHaveLength(0)
+    );
     expect((await get(other)).status).toBe(403);
     expect(await (await get(tenantId)).json()).toMatchObject({
       requests: '2',
@@ -2787,6 +2811,21 @@ live('HTTP security integration', () => {
       mean_rating: null,
       open_cases: '0'
     });
+    const sample = (id: string, ms: number, outcome: string, days = 0) =>
+      db.withTenantScope({ tenantId: id, userId: principal.userId }, (c) =>
+        c.query(
+          "INSERT INTO usage_records(tenant_id,kind,outcome,provider,model,duration_ms,created_at) VALUES(app_tenant_id(),'chat',$1,'fixture','fixture',$2,now()-$3::int*interval '1 day')",
+          [outcome, ms, days]
+        )
+      );
+    await sample(tenantId, 100, 'succeeded');
+    await sample(tenantId, 300, 'succeeded');
+    await sample(tenantId, 5000, 'failed');
+    await sample(tenantId, 700, 'succeeded', 9);
+    await sample(other, 800, 'succeeded');
+    expect((await (await get(tenantId)).json()).observations.series).toEqual([
+      { day: expect.any(String), kind: 'chat', samples: 2, median: 200, p95: 290 }
+    ]);
   });
   it('applies playground authentication, tenant scope, CSRF, bounded text and rate limits to dictated questions', async () => {
     const auth = new AuthenticationService(db),

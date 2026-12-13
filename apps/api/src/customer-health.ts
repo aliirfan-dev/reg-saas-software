@@ -71,3 +71,26 @@ export async function customerHealth(c: ScopedClient) {
     periodEndsAt: subscription?.ends_at ?? null
   };
 }
+
+export async function ownerObservations(c: ScopedClient, at: string) {
+  const counts = (
+    await c.query(
+      `SELECT count(*) FILTER(WHERE entered_at >= $1::timestamptz-interval '30 days') AS sessions,
+count(*) FILTER(WHERE entered_at < $1::timestamptz-interval '30 days') AS previous,max(entered_at) AS last
+FROM workspace_entries WHERE tenant_id=app_tenant_id() AND entered_at >= $1::timestamptz-interval '60 days' AND entered_at < $1`,
+      [at]
+    )
+  ).rows[0]!;
+  const series = (
+    await c.query(
+      `SELECT to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,kind,count(*)::int AS samples,
+round(percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms))::int AS median,
+round(percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms))::int AS p95
+FROM usage_records WHERE tenant_id=app_tenant_id() AND outcome='succeeded' AND duration_ms IS NOT NULL
+AND created_at >= ((($1::timestamptz AT TIME ZONE 'UTC')::date-6)::timestamp AT TIME ZONE 'UTC') AND created_at < $1
+GROUP BY 1,2 ORDER BY 1 DESC,2`,
+      [at]
+    )
+  ).rows;
+  return { ...counts, series };
+}

@@ -4,7 +4,7 @@ import { manageMcp, oauth } from './mcp-auth.js';
 import { mcpRequest } from './mcp-server.js';
 import { workflows } from './workflows.js';
 import { handleDemos } from './prospect-demos.js';
-import { customerHealth, capacitySummary } from './customer-health.js';
+import { customerHealth, capacitySummary, ownerObservations } from './customer-health.js';
 import { publishedArticles, editArticles } from './product-knowledge.js';
 import { referrals } from './referrals.js';
 import { ticketAction } from './support-triage.js';
@@ -1506,6 +1506,21 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       { 'cache-control': 'private, no-store' }
     );
   }
+  const entry = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/workspace-entry$/);
+  if (entry && r.method === 'POST') {
+    if (!principal || !token) return json({ error: 'UNAUTHORIZED' }, 401);
+    const tenantId = entry[1]!;
+    if (!principal.memberships.has(tenantId)) return json({ error: 'FORBIDDEN' }, 403);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (await limited('entry:' + principal.userId, 60)) return json({ error: 'RATE_LIMITED' }, 429);
+    await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+      c.query(
+        'INSERT INTO workspace_entries(tenant_id,visit_digest) VALUES(app_tenant_id(),$1) ON CONFLICT DO NOTHING',
+        [hashToken('entry:' + tenantId + ':' + token)]
+      )
+    );
+    return json({ recorded: true }, 200, { 'cache-control': 'private, no-store' });
+  }
   const healthSummary = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/health-summary$/);
   if (healthSummary && r.method === 'GET') {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
@@ -1515,10 +1530,14 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     if (await limited('customer-health:' + principal.userId, 30))
       return json({ error: 'RATE_LIMITED' }, 429);
     return json(
-      await s.database.withTenantScope({ tenantId, userId: principal.userId }, async (c) => ({
-        ...(await customerHealth(c)),
-        capacity: await capacitySummary(c)
-      })),
+      await s.database.withTenantScope({ tenantId, userId: principal.userId }, async (c) => {
+        const health = await customerHealth(c);
+        return {
+          ...health,
+          observations: await ownerObservations(c, health.asOf),
+          capacity: await capacitySummary(c)
+        };
+      }),
       200,
       { 'cache-control': 'private, no-store' }
     );

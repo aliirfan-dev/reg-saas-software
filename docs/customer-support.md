@@ -68,3 +68,9 @@ POST /v1/agents/customers/{customerId}/tickets/escalate with the dedicated beare
 Migration 047 adds tenant-scoped guide references. Staff can search published guides inside an open case and link an exact revision via POST /v1/tenants/{tenantId}/support-tickets/{id}/guide with slug and revision. A duplicate returns 200 without another audit record. An obsolete revision or closed ticket returns 409. The transaction uses the publication lock and invalidates outstanding escalation approvals when the case changes.
 
 The case shows the latest 25 current references and 25 recent case events. Drafts do not displace a publication. Withdrawal or supersession hides the original link without removing evidence. Re-link a new revision explicitly. Historical metadata, operator addresses and article bodies are excluded from the member activity feed. Deploy migration before the API and web. Retain the table during rollback.
+
+## Workspace activity measurements
+
+Migration 048 records the first rendered dashboard overview or workspace page per tenant and authenticated session. The CSRF-protected workspace-entry POST checks active membership. It stores a separate one-way digest per workspace, without raw session tokens or user IDs. Sign-ins alone do not establish a visit. This best-effort measurement excludes deep links, failed requests and blocked scripts. It is unsuitable for financial or security accounting. No backfill. Define retention before production, as the 60-day reporting window does not purge older records.
+
+Only the owner health-summary adds observations. External health grants do not acquire session or latency access. Daily median and 95th percentile use interpolated successful operations with known duration rounded to milliseconds, split by operation across seven UTC dates including today. A missing day means no samples.

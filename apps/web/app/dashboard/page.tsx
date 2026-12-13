@@ -1,3 +1,4 @@
+import WorkspaceEntry from './workspace-entry';
 import { Glyph } from './glyph';
 import { PageIntro } from './page-intro';
 import { cookies } from 'next/headers';
@@ -30,6 +31,7 @@ export default async function Dashboard() {
       : null;
   return (
     <main className="content overview-layout">
+      {workspace && tenantId && <WorkspaceEntry tenant={tenantId} />}
       <PageIntro
         title={admin ? 'Platform overview' : 'Workspace overview'}
         description={

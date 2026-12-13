@@ -1,3 +1,4 @@
+import WorkspaceEntry from '../workspace-entry';
 import Referrals from './referrals';
 import { referralCode } from '../../../lib/referral-link';
 import { BusinessProfileForm } from './business-profile';
@@ -82,6 +83,7 @@ export default async function Workspace({
       <Link className="back" href="/dashboard">
         ← Overview
       </Link>
+      <WorkspaceEntry tenant={tenantId} />
       <PageIntro
         title="Workspace"
         description="Manage the people, assistants and documents in your workspace."

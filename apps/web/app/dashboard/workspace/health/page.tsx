@@ -86,6 +86,39 @@ export default async function CustomerHealthPage({
           )}
         </dl>
       </section>
+      <section className="panel" id="observations">
+        <h2>Workspace visits</h2>
+        <p>
+          First overview or workspace visit per signed-in session, recorded since tracking began.
+          Direct visits to other pages are excluded.
+        </p>
+        <p>Sessions observed in 30 days · {d.observations.sessions}</p>
+        <p>Previous 30 days · {d.observations.previous}</p>
+        {d.observations.last && (
+          <p>
+            Most recent entry in 60 days ·{' '}
+            {new Date(d.observations.last).toISOString().slice(0, 19).replace('T', ' ')} UTC
+          </p>
+        )}
+        <h2>Response time by operation</h2>
+        <p>
+          Successful timed operations only, last seven calendar days in UTC. Days without samples
+          are omitted.
+        </p>
+        {!d.observations.series.length && <p>No response times recorded yet.</p>}
+        {d.observations.series.map(
+          (s: { day: string; kind: string; samples: number; median: number; p95: number }) => (
+            <article key={s.day + s.kind}>
+              <strong>
+                {s.day} · {s.kind}
+              </strong>
+              <p>
+                {s.samples} measured · median {s.median} ms · p95 {s.p95} ms
+              </p>
+            </article>
+          )
+        )}
+      </section>
       <section className="panel">
         <h2>Support and subscription</h2>
         <p>
