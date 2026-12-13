@@ -47,6 +47,18 @@ export async function handleSupport(
     );
     return reply({
       ticket: item.rows[0],
+      guides: (
+        await client.query(
+          'SELECT a.slug,a.title,a.revision,a.category,g.linked_at FROM support_case_guides g JOIN public.current_product_articles() a USING(slug,revision) WHERE g.tenant_id=app_tenant_id() AND g.ticket_id=$1 ORDER BY g.linked_at DESC LIMIT 25',
+          [ticket]
+        )
+      ).rows,
+      activity: (
+        await client.query(
+          "SELECT action,created_at FROM audit_logs WHERE tenant_id=app_tenant_id() AND target_type='support_ticket' AND target_id=$1 AND action IN ('support.opened','support.guide_linked','support.triaged','support.escalated','support.in_progress','support.waiting_for_customer','support.replied','support.resolved','support.closed','support.feedback','support.open') ORDER BY created_at DESC,id DESC LIMIT 25",
+          [ticket]
+        )
+      ).rows,
       ...(staff && item.rows[0].assigned_to
         ? {
             operator:

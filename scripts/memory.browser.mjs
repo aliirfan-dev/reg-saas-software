@@ -1318,6 +1318,71 @@ try {
       width === 390,
       'section.panel:has(select[name=assignment])'
     );
+  const caseUrl = await evaluate('location.href');
+  await navigate(app.origin + '/dashboard/product-knowledge?edit=1');
+  await hasText('Create article');
+  await fill('input[name=slug]', 'smoke-guide');
+  await fill('input[name=title]', 'Indexing checklist');
+  await fill('textarea[name=body]', 'Inspect the processing status before retrying.');
+  await evaluate(
+    "(()=>{const e=document.querySelector('select[name=state]');e.value='published';e.dispatchEvent(new Event('change',{bubbles:true}))})()"
+  );
+  dialogOpen = false;
+  const publish = clickControl('Save revision');
+  await until(() => dialogOpen, 'Expected publication confirmation');
+  await send('Page.handleJavaScriptDialog', { accept: true });
+  await publish;
+  await hasText('Revision history');
+  await navigate(caseUrl);
+  await hasText('Link to case');
+  await fill('input[name=guides]', 'checklist');
+  await clickControl('Search guides');
+  await until(() =>
+    evaluate(
+      "location.search.includes('guides=checklist') && document.readyState==='complete' && !!document.querySelector('select[name=guide] option[value=smoke-guide]')"
+    )
+  );
+  await evaluate(
+    "(()=>{const e=document.querySelector('select[name=guide]');e.value='smoke-guide';e.dispatchEvent(new Event('change',{bubbles:true}))})()"
+  );
+  await clickControl('Link to case');
+  await hasText('Guide linked.');
+  for (const pair of sessionCookies) {
+    const [name, value] = pair.split('=');
+    assert.ok(
+      (
+        await send('Network.setCookie', {
+          name,
+          value,
+          url: app.origin + '/',
+          path: '/',
+          secure: true,
+          httpOnly: name === 'session',
+          sameSite: 'Lax'
+        })
+      ).success
+    );
+  }
+  await navigate(caseUrl);
+  await hasText('Indexing checklist');
+  assert.equal(
+    await evaluate("!!document.querySelector('select[name=guide],select[name=assignment]')"),
+    false
+  );
+  await evaluate(
+    "Array.from(document.querySelectorAll('summary')).find(e=>e.textContent==='Recent case activity').click()"
+  );
+  await hasText('guide linked');
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'guides-' + width + '.png',
+      width === 390,
+      '#guides'
+    );
+  await clickControl('Indexing checklist');
+  await hasText('Inspect the processing status before retrying.');
   assert.deepEqual(browserErrors, [], 'No browser runtime errors');
   console.log(
     JSON.stringify({

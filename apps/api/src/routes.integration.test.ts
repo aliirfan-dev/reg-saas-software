@@ -1925,6 +1925,92 @@ live('HTTP security integration', () => {
     expect(view.feedback).toHaveLength(1);
     expect(view.ticket.priority).toBe('high');
   });
+  it('links only live product revisions to the approved tenant case and hides obsolete guidance', async () => {
+    const session = await new AuthenticationService(db).login(
+      'http-owner@example.invalid',
+      'HTTP secure password'
+    );
+    const base = '/v1/tenants/' + tenant + '/support-tickets';
+    const headers = {
+      cookie: 'session=' + session!.token + '; csrf=ticket',
+      'x-csrf-token': 'ticket',
+      'x-forwarded-for': crypto.randomUUID()
+    };
+
+    const staffEmail = crypto.randomUUID() + '@example.invalid',
+      pwd = crypto.randomUUID();
+    await db.query('INSERT INTO users(email,password_hash,is_super_admin) VALUES($1,$2,true)', [
+      staffEmail,
+      await hashPassword(pwd)
+    ]);
+    const staff = await new AuthenticationService(db).login(staffEmail, pwd);
+    const post = (
+      path: string,
+      data: unknown,
+      h = { ...headers, cookie: 'session=' + staff!.token + '; csrf=ticket' }
+    ) => handler(request(path, { method: 'POST', headers: h, body: JSON.stringify(data) }));
+    const opened = await post(
+      base,
+      {
+        requestId: crypto.randomUUID(),
+        subject: 'Ticket guide',
+        category: 'technical',
+        description: 'Which revision?'
+      },
+      headers
+    );
+    expect(opened.status).toBe(201);
+    const id = (await opened.json()).id,
+      detail = base + '/' + id,
+      path = detail + '/guide';
+    const slug = crypto.randomUUID();
+    const edit = (revision: number, state: string) =>
+      post('/v1/admin/product-knowledge', {
+        slug,
+        revision,
+        state,
+        category: 'guide',
+        title: 'Revision ' + (revision + 1),
+        body: 'Guide content'
+      });
+    const view = async () => (await (await handler(request(detail, { headers }))).json()).guides;
+    expect((await edit(0, 'draft')).status).toBe(201);
+    expect((await post(path, { slug, revision: 1 })).status).toBe(409);
+    expect((await edit(1, 'published')).status).toBe(201);
+    const input = { slug, revision: 2 };
+    expect((await post(path, input, headers)).status).toBe(403);
+    expect((await post(path.replace(tenant, other), input)).status).toBe(404);
+    expect(
+      (await Promise.all([post(path, input), post(path, input)])).map((r) => r.status).sort()
+    ).toEqual([200, 201]);
+    expect(await view()).toMatchObject([{ slug, revision: 2, title: 'Revision 2' }]);
+    const history = (await (await handler(request(detail, { headers }))).json()).activity;
+    expect(history[0].action).toBe('support.guide_linked');
+    expect(Object.keys(history[0]).sort()).toEqual(['action', 'created_at']);
+    await db.withTenantScope({ tenantId: other, userId: owner }, async (c) => {
+      expect(
+        (await c.query('SELECT 1 FROM support_case_guides WHERE ticket_id=$1', [id])).rows
+      ).toHaveLength(0);
+    });
+    expect((await edit(2, 'draft')).status).toBe(201);
+    expect(await view()).toHaveLength(1);
+    expect((await edit(3, 'published')).status).toBe(201);
+    expect(await view()).toEqual([]);
+    expect((await post(path, input)).status).toBe(409);
+    expect((await post(path, { slug, revision: 4 })).status).toBe(201);
+    expect((await edit(4, 'withdrawn')).status).toBe(201);
+    expect(await view()).toEqual([]);
+    await db.withTenantScope({ tenantId: tenant, userId: owner }, async (c) => {
+      expect(
+        (
+          await c.query(
+            "SELECT 1 FROM audit_logs WHERE action='support.guide_linked' AND target_id=$1",
+            [id]
+          )
+        ).rows
+      ).toHaveLength(2);
+    });
+  });
   it('restricts escalation to one approved unchanged ticket under concurrent redemption', async () => {
     const auth = new AuthenticationService(db);
     const user = await auth.register(

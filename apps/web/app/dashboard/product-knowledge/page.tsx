@@ -15,7 +15,13 @@ export type Article = {
 export default async function ProductKnowledge({
   searchParams
 }: {
-  searchParams: Promise<{ slug?: string; q?: string; page?: string; edit?: string }>;
+  searchParams: Promise<{
+    revision?: string;
+    slug?: string;
+    q?: string;
+    page?: string;
+    edit?: string;
+  }>;
 }) {
   const q = await searchParams,
     headers = { cookie: (await cookies()).toString() },
@@ -49,6 +55,13 @@ export default async function ProductKnowledge({
       ...(q.q ? { q: q.q } : {}),
       page: String(page)
     });
+  if (!editing && q.slug && q.revision !== undefined && String(item?.revision) !== q.revision)
+    return (
+      <main className="state">
+        The linked revision is no longer current.{' '}
+        <Link href={href(false, q.slug)}>Review the new revision</Link>
+      </main>
+    );
   return (
     <main className="page">
       <PageIntro

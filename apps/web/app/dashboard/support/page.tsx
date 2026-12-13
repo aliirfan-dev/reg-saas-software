@@ -1,3 +1,4 @@
+import GuidePicker from './guide-picker';
 import CaseActions from './case-actions';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -27,6 +28,8 @@ export default async function Support({
     ticket?: string;
     page?: string;
     before?: string;
+    guides?: string;
+    guidePage?: string;
     conversation?: string;
   }>;
 }) {
@@ -81,6 +84,8 @@ export default async function Support({
         })
       : null;
   const data = (await response.json()) as {
+    activity: { action: string; created_at: string }[];
+    guides: { slug: string; revision: number; title: string }[];
     feedback: { rating: number; comment: string; created_at: string }[];
     tickets: Ticket[];
     hasNext: boolean;
@@ -95,6 +100,25 @@ export default async function Support({
     }[];
     hasOlder: boolean;
   };
+  const staffPicker = q.ticket && identity.isSuperAdmin && data.ticket.status !== 'closed';
+  const term = q.guides?.slice(0, 120) ?? '';
+  const guidePage = /^[1-9]\d{0,4}$/.test(q.guidePage ?? '') ? Number(q.guidePage) : 1;
+  const guideUrl = (page: number) =>
+    home +
+    '&ticket=' +
+    q.ticket +
+    '&guides=' +
+    encodeURIComponent(term) +
+    '&guidePage=' +
+    page +
+    '#guides';
+  const library = staffPicker
+    ? await fetch(
+        api + '/v1/product-knowledge?' + new URLSearchParams({ q: term, page: String(guidePage) }),
+        { headers, cache: 'no-store' }
+      )
+    : null;
+  const choices = library?.ok ? await library.json() : null;
   return (
     <main className="page">
       <PageIntro
@@ -141,6 +165,64 @@ export default async function Support({
               </Link>
             )}
           </section>
+          <section id="guides" className="panel">
+            <h2>Case guides</h2>
+            <p>Up to 25 recent links. Only current published revisions appear here.</p>
+            {!data.guides.length && <p>No current guides linked.</p>}
+            {data.guides.map((g) => (
+              <p key={g.slug}>
+                <Link
+                  href={'/dashboard/product-knowledge?slug=' + g.slug + '&revision=' + g.revision}
+                >
+                  {g.title}
+                </Link>{' '}
+                · Revision {g.revision}
+              </p>
+            ))}
+            {staffPicker && (
+              <>
+                <form className="stack" action="/dashboard/support#guides">
+                  <input type="hidden" name="tenant" value={tenant} />
+                  <input type="hidden" name="ticket" value={q.ticket} />
+                  <label>
+                    Find published guidance
+                    <input name="guides" maxLength={120} defaultValue={term} />
+                  </label>
+                  <button>Search guides</button>
+                </form>
+                {!choices ? (
+                  <p role="alert">Unable to load guides.</p>
+                ) : !choices.articles.length ? (
+                  <p>No matching guides.</p>
+                ) : (
+                  <GuidePicker
+                    key={q.ticket + ':' + term + ':' + guidePage}
+                    tenant={tenant}
+                    ticket={q.ticket}
+                    options={choices.articles}
+                  />
+                )}
+                <div className="actions">
+                  {guidePage > 1 && <Link href={guideUrl(guidePage - 1)}>Previous guides</Link>}
+                  {choices?.hasNext && <Link href={guideUrl(guidePage + 1)}>More guides</Link>}
+                </div>
+              </>
+            )}
+          </section>
+          <details className="panel">
+            <summary>Recent case activity</summary>
+            <ol>
+              {data.activity.map((a, i) => (
+                <li key={i}>
+                  <time dateTime={a.created_at}>
+                    {new Date(a.created_at).toISOString().slice(0, 19).replace('T', ' ')} UTC
+                  </time>{' '}
+                  · {a.action.slice(8).replaceAll('_', ' ')}
+                </li>
+              ))}
+            </ol>
+            {!data.activity.length && <p>No recorded activity.</p>}
+          </details>
           <CaseActions
             tenant={tenant}
             operator={data.operator ?? null}

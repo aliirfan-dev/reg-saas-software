@@ -1743,7 +1743,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     });
   }
   const support = url.pathname.match(
-    /^\/v1\/tenants\/([^/]+)\/support-tickets(?:\/([^/]+)(?:\/(triage|feedback))?)?$/
+    /^\/v1\/tenants\/([^/]+)\/support-tickets(?:\/([^/]+)(?:\/(triage|feedback|guide))?)?$/
   );
   if (support?.[1]) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
