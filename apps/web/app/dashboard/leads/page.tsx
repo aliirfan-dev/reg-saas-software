@@ -19,8 +19,8 @@ export default async function Leads({
   const me = await fetch(`${api}/v1/me`, { headers: { cookie }, cache: 'no-store' });
   if (me.status === 401) redirect('/login');
   if (!me.ok) return <main className="state">Session unavailable.</main>;
-  const tenantId = ((await me.json()) as { memberships: { tenantId: string }[] }).memberships[0]
-    ?.tenantId;
+  const member = (await me.json()).memberships[0];
+  const tenantId = member?.tenantId;
   if (!tenantId) return <main className="state">No tenant workspace is assigned.</main>;
   const r = await fetch(`${api}/v1/tenants/${tenantId}/leads?${filters}`, {
     headers: { cookie },
@@ -38,6 +38,8 @@ export default async function Leads({
       <LeadsManager
         key={tenantId + filters.toString()}
         tenantId={tenantId}
+        owner={member.role === 'client_owner'}
+        policy={data.policy}
         initialLeads={data.items}
         hasNext={data.hasNext}
         query={filters.toString()}

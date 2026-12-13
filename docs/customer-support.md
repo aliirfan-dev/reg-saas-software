@@ -78,3 +78,7 @@ Only the owner health-summary adds observations. External health grants do not a
 ## Lead follow-up
 
 Migration 049 adds revision and UTC follow-up date. GET leads?page=1 returns items and hasNext with 20 rows. Optional q matches literal name or email, status matches the lead stage and follow selects due, scheduled or converted. Do not share search links containing personal information. The legacy unpaged endpoint remains array-shaped with a 100-row limit. PATCH accepts a date or null as followUp. Closing clears the date. Send revision from the latest read. Legacy callers omitting it retain last-write behavior. Concurrent dashboard updates return 409 when stale. Audit metadata records the new stage, revision and follow-up date, excluding free text and email. The ten most recent changes are shown. No automatic contact is sent.
+
+## Commercial scoring
+
+Migration 050 enables optional qualification signals on lead edits. Owners set integer points for need, budget, authority and timing via PATCH leads/scoring with the latest policy revision (zero for first configuration). The sum must be 100. Policies are append-only and changes are audited. Scores sum the weights of confirmed criteria at read time under the latest policy. No policy means no score. Absence of a signal adds zero. The score is a rubric, not a probability. Staff retain control over qualification and contact decisions. Deploy 049 and 050 in order before API and web updates.

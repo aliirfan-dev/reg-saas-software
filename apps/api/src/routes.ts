@@ -1,4 +1,4 @@
-import { listLeads, editLead } from './lead-management.js';
+import { listLeads, editLead, saveScoring } from './lead-management.js';
 import { z } from 'zod';
 import { eventSettings } from './event-delivery.js';
 import { manageMcp, oauth } from './mcp-auth.js';
@@ -1882,6 +1882,11 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     };
 
     if (r.method === 'PATCH' && lead) {
+      if (lead[2] === 'scoring') {
+        if (principal.memberships.get(tenantId) !== 'client_owner')
+          return json({ error: 'FORBIDDEN' }, 403);
+        return s.database.withTenantScope(access, (c) => saveScoring(c, body));
+      }
       const id = lead[2]!;
       if (!uuidPattern.test(id)) return json({ error: 'INVALID_INPUT' }, 400);
       return s.database.withTenantScope(access, (c) => editLead(c, id, body));

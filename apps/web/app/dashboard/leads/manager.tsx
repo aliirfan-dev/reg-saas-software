@@ -5,7 +5,17 @@ import { tenantFetch } from '../../../lib/tenant-fetch';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+const signals = {
+  need: 'Need confirmed',
+  budget: 'Budget confirmed',
+  authority: 'Decision maker identified',
+  timing: 'Timeline confirmed'
+};
+type Signal = keyof typeof signals;
+const keys = Object.keys(signals) as Signal[];
 type Lead = {
+  criteria: Signal[];
+  score: number | null;
   id: string;
   email: string | null;
   name: string | null;
@@ -21,11 +31,15 @@ type Lead = {
 };
 export default function LeadsManager({
   tenantId,
+  owner,
+  policy,
   initialLeads,
   hasNext,
   query
 }: {
   tenantId: string;
+  owner: boolean;
+  policy: (Record<Signal, number> & { revision: number }) | null;
   initialLeads: Lead[];
   hasNext: boolean;
   query: string;
@@ -41,7 +55,13 @@ export default function LeadsManager({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(''),
     [notice, setNotice] = useState('');
-  async function update(lead: Lead, status: string, notes: string, followUp: string) {
+  async function update(
+    lead: Lead,
+    status: string,
+    notes: string,
+    followUp: string,
+    criteria: FormDataEntryValue[]
+  ) {
     if (saving) return;
     setSaving(lead.id);
     setError('');
@@ -50,7 +70,13 @@ export default function LeadsManager({
       const r = await tenantFetch(`/api/tenants/${tenantId}/leads/${lead.id}`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ status, notes, followUp: followUp || null, revision: lead.revision })
+        body: JSON.stringify({
+          criteria,
+          status,
+          notes,
+          followUp: followUp || null,
+          revision: lead.revision
+        })
       });
       if (!r.ok) {
         setError(
@@ -77,6 +103,73 @@ export default function LeadsManager({
         icon="leads"
       />
 
+      {owner && (
+        <details className="panel" id="scoring">
+          <summary>
+            Scoring policy · {policy ? 'version ' + policy.revision : 'not configured'}
+          </summary>
+          <p>
+            Assign 100 points across four signals. Saving recalculates every lead without changing
+            its stage.
+          </p>
+          <form
+            className="stack"
+            key={policy?.revision ?? 0}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (saving) return;
+              const form = new FormData(e.currentTarget);
+              setNotice('');
+              setError('');
+              if (keys.reduce((sum, k) => sum + Number(form.get(k)), 0) !== 100) {
+                setError('Points must add up to 100.');
+                return;
+              }
+              setSaving('scoring');
+              try {
+                const r = await tenantFetch('/api/tenants/' + tenantId + '/leads/scoring', {
+                  method: 'PATCH',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    ...Object.fromEntries(keys.map((k) => [k, Number(form.get(k))])),
+                    revision: policy?.revision ?? 0
+                  })
+                });
+                if (!r.ok) {
+                  setError(
+                    r.status === 409
+                      ? 'Scoring changed. Reload before editing.'
+                      : 'Could not save scoring.'
+                  );
+                  return;
+                }
+                setNotice('Scoring saved.');
+                router.refresh();
+              } catch {
+                setError('Reload to confirm the scoring policy.');
+              } finally {
+                setSaving('');
+              }
+            }}
+          >
+            {keys.map((k) => (
+              <label key={k}>
+                {signals[k]}
+                <input
+                  name={k}
+                  type="number"
+                  required
+                  min={0}
+                  max={100}
+                  step={1}
+                  defaultValue={policy?.[k]}
+                />
+              </label>
+            ))}
+            <button disabled={!!saving}>Save scoring</button>
+          </form>
+        </details>
+      )}
       <form className="panel stack">
         <label>
           Search leads
@@ -134,6 +227,9 @@ export default function LeadsManager({
                 Demos · {l.demos}
                 {l.converted_at ? ' · Converted ' + l.converted_at.slice(0, 10) : ''}
               </small>
+              <small>
+                {l.score === null ? 'Scoring not configured' : 'Lead score · ' + l.score + '/100'}
+              </small>
               {l.conversation_id && (
                 <Link href={'/dashboard/conversations?conversation=' + l.conversation_id}>
                   Open conversation
@@ -162,7 +258,8 @@ export default function LeadsManager({
                   l,
                   String(data.get('status')),
                   String(data.get('notes')),
-                  String(data.get('followUp'))
+                  String(data.get('followUp')),
+                  data.getAll('criteria')
                 );
               }}
             >
@@ -184,6 +281,22 @@ export default function LeadsManager({
                 <input type="date" name="followUp" defaultValue={l.follow_up ?? ''} />
                 <small>Closing a lead clears its follow-up date.</small>
               </label>
+              <details>
+                <summary>Qualification evidence</summary>
+                <p>Check only confirmed signals. Unchecked signals add no points.</p>
+                {keys.map((k) => (
+                  <label key={k}>
+                    <input
+                      type="checkbox"
+                      name="criteria"
+                      value={k}
+                      defaultChecked={l.criteria.includes(k)}
+                    />{' '}
+                    {signals[k]}
+                    {policy ? ' · ' + policy[k] + ' pts' : ''}
+                  </label>
+                ))}
+              </details>
               <button disabled={Boolean(saving)}>
                 {saving === l.id ? 'Saving…' : 'Save lead'}
               </button>

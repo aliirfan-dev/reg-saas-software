@@ -1417,11 +1417,19 @@ try {
   await hasText('Inspect the processing status before retrying.');
   await navigate(app.origin + '/dashboard/leads');
   await hasText('Next leads');
+  await evaluate("document.querySelector('#scoring summary').click()");
+  for (const [k, v] of Object.entries({ need: '40', budget: '30', authority: '20', timing: '10' }))
+    await fill('#scoring input[name=' + k + ']', v);
+  await clickControl('Save scoring');
+  await hasText('Scoring policy · version 1');
   await clickControl('Next leads');
   await hasText('Browser prospect 21');
   await fill('textarea[name=notes]', 'Review onboarding');
   await fill('input[name=followUp]', '2020-01-01');
   await evaluate("document.querySelector('.table select[name=status]').value='qualified'");
+  await evaluate(
+    "document.querySelector('.table form details summary').click();document.querySelector('input[value=need]').click();document.querySelector('input[value=budget]').click()"
+  );
   await clickControl('Save lead');
   await hasText('Lead saved.');
   await hasText('Recent changes');
@@ -1440,6 +1448,9 @@ try {
   );
   await evaluate("document.querySelector('.table summary').click()");
   await hasText('Follow-up 2020-01-01');
+  await hasText('Lead score · 70/100');
+  await evaluate("document.querySelector('.table form details summary').click()");
+  await hasText('Budget confirmed · 30 pts');
   for (const width of [1440, 768, 390])
     await screenshot(
       width,

@@ -3281,6 +3281,66 @@ live('HTTP security integration', () => {
     ).toBe(400);
   });
 
+  it('scores confirmed lead criteria using only the current owner policy without changing status', async () => {
+    const auth = new AuthenticationService(db),
+      session = (await auth.register(
+        crypto.randomUUID() + '@example.invalid',
+        crypto.randomUUID(),
+        'Scoring'
+      ))!;
+    const who = (await auth.principal(session.token))!,
+      tenantId = [...who.memberships.keys()][0]!,
+      scope = { tenantId, userId: who.userId };
+    const id = await db.withTenantScope(scope, async (c) => {
+      const r = await c.query(
+        "INSERT INTO leads(tenant_id,name,consented_at,created_at) SELECT app_tenant_id(),'Prospect '||g,now(),now()-g*interval '1 second' FROM generate_series(105,105) g RETURNING id,name"
+      );
+      return r.rows.find((l) => l.name === 'Prospect 105')!.id;
+    });
+    const call = (suffix: string, input?: unknown, target = tenantId, csrf = 'yes') =>
+      handler(
+        request('/v1/tenants/' + target + '/leads' + suffix, {
+          headers: { cookie: 'session=' + session.token + '; csrf=yes', 'x-csrf-token': csrf },
+          ...(input ? { method: 'PATCH', body: JSON.stringify(input) } : {})
+        })
+      );
+
+    const get = async () => (await (await call('?page=1')).json()).items[0];
+    expect((await get()).score).toBeNull();
+    const weights = { need: 45, budget: 30, authority: 15, timing: 10, revision: 0 };
+    expect((await call('/scoring', weights, other)).status).toBe(403);
+    expect((await call('/scoring', weights, tenantId, 'bad')).status).toBe(403);
+    expect((await call('/scoring', { ...weights, need: 44 })).status).toBe(400);
+    expect((await call('/scoring', weights)).status).toBe(200);
+    expect((await call('/scoring', weights)).status).toBe(409);
+    expect((await call('/' + id, { status: 'new', revision: 0, criteria: ['fake'] })).status).toBe(
+      400
+    );
+    expect(
+      (await call('/' + id, { status: 'new', revision: 0, criteria: ['budget', 'budget'] })).status
+    ).toBe(400);
+    expect(
+      (await call('/' + id, { status: 'new', revision: 0, criteria: ['budget', 'need'] })).status
+    ).toBe(200);
+    expect(await get()).toMatchObject({ status: 'new', score: 75 });
+    expect((await call('/scoring', { ...weights, revision: 1, need: 25, timing: 30 })).status).toBe(
+      200
+    );
+    expect(await get()).toMatchObject({ status: 'new', score: 55 });
+    await db.withTenantScope(scope, async (c) => {
+      expect(
+        (
+          await c.query(
+            "SELECT id FROM audit_logs WHERE tenant_id=app_tenant_id() AND action='lead.scoring_changed'"
+          )
+        ).rows
+      ).toHaveLength(2);
+      await c.query(
+        "UPDATE tenant_memberships SET role='client_member' WHERE tenant_id=app_tenant_id() AND user_id=app_user_id()"
+      );
+    });
+    expect((await call('/scoring', { ...weights, revision: 2 })).status).toBe(403);
+  });
   it('segments the entire CRM, serializes lead edits and shields private history across tenants', async () => {
     const auth = new AuthenticationService(db),
       session = (await auth.register(
