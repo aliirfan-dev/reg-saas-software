@@ -34,6 +34,12 @@ Use alongside [product coverage](product-coverage.md) for outstanding behavior. 
 | Additional | 30          | persistent-memory.ts, memory-cleanup.ts 032/033                                                                         | memories → memory                                                                         | R, memory-cleanup.integration.test.ts                                                                        | M consent, search, paging, isolation        |
 | Additional | 32          | provider, MCP and webhook connections 005/030/031/041                                                                   | providers, mcp, webhooks                                                                  | R and mcp-auth.test.ts                                                                                       | O and M local connections only              |
 
+### Processing notifications (053)
+
+Document route integration checks storage read failure, successful retry, duplicate worker delivery, a failed deletion and tenant isolation. Workflow tests exercise approval, completion, cancellation and ambiguous lease expiry. Quota tests distinguish upstream throttling and missing usage. The event contract test compares every API action to the receiver documentation and checks all five allowed fields. Chrome checks saved subscriptions after reload. No live receiver or provider is required by those tests.
+
+Upgrade receivers before enabling new event types. Roll back subscriptions before rolling back consumers. Retain delivery history.
+
 ### Rollout boundaries
 
 Apply 040 and 041 in sequence through the serialized migration runner before exposing the new API. Replace API, event worker and consumer code before enabling new subscriptions. Existing scopes do not expand. Previous v1 deliveries keep their original bodies. Old receiver builds can reject unknown actions. Pause new subscriptions and drain in-flight deliveries before rolling application code back. Keep the expanded constraints and audit history in place. Never delete consent, payment or event records to make a downgrade succeed.

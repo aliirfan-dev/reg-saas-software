@@ -729,7 +729,7 @@ live('HTTP security integration', () => {
       .filter((line) => line.startsWith('- `'))
       .map((line) => line.slice(3, -1));
     expect(info.events).toEqual(documented);
-    expect(new Set(documented).size).toBe(40);
+    expect(new Set(documented).size).toBe(47);
     // Check all database constraints and the transactional trigger without persisting subscriptions.
     await expect(
       db.withTenantScope(scope, async (c) => {
@@ -1181,6 +1181,16 @@ live('HTTP security integration', () => {
     await tick();
     await tick();
     expect(rag.answer.mock.calls).toHaveLength(2);
+    const outcomes = async (id: string) =>
+      (
+        await db.withTenantScope(scope, (c) =>
+          c.query(
+            "SELECT action FROM audit_logs WHERE tenant_id=app_tenant_id() AND target_type='agent_run' AND target_id=$1 AND action LIKE 'run.%' ORDER BY action",
+            [id]
+          )
+        )
+      ).rows.map((r) => r.action);
+    expect(await outcomes(runId)).toEqual(['run.awaiting_approval', 'run.completed']);
     const stalled = await (
       await call('run', { ...payload, requestId: crypto.randomUUID() })
     ).json();
@@ -1199,6 +1209,8 @@ live('HTTP security integration', () => {
     await call('manage', { id: last.id, action: 'cancel' });
     await tick();
     expect((await state(last.id))?.state).toBe('cancelled');
+    expect(await outcomes(stalled.id)).toEqual(['run.failed']);
+    expect(await outcomes(last.id)).toEqual([]);
   }, 30000);
   it('isolates demo previews and atomically converts a verified prospect exactly once', async () => {
     const auth = new AuthenticationService(db);

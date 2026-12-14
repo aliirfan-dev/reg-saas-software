@@ -45,7 +45,14 @@ const eventType = z.enum([
   'subscription.disable-renewal-invoicing',
   'customer.profile_updated',
   'support_agent.revoked',
-  'lead.follow_up_due'
+  'lead.follow_up_due',
+  'document.indexed',
+  'document.failed',
+  'run.awaiting_approval',
+  'run.completed',
+  'run.failed',
+  'usage.rate_limited',
+  'usage.unconfirmed'
 ]);
 const uuid = z.uuid();
 const json = (v: unknown, status = 200) =>

@@ -227,6 +227,60 @@ live('document HTTP upload workflow', () => {
       );
     return { s3, workerStore, call, upload, row, ask };
   }
+  it('queues private processing outcomes only for subscribed tenants and real transitions', async () => {
+    const { s3, workerStore, call, upload, row } = await s3Fixture();
+    try {
+      const scope = { tenantId: tenantA, userId: user };
+      for (const tenantId of [tenantA, tenantB]) {
+        await db.withTenantScope({ ...scope, tenantId }, (c) =>
+          c.query(
+            "INSERT INTO webhook_subscriptions(tenant_id,owner_id,endpoint,event_type,encrypted_key) SELECT app_tenant_id(),$1,$2,event,$3 FROM unnest(ARRAY['document.indexed','document.failed']) event",
+            [
+              user,
+              'https://example.invalid/' + crypto.randomUUID(),
+              encryptCredential(crypto.randomUUID())
+            ]
+          )
+        );
+      }
+      const { id } = await (await upload()).json();
+      const events = async (tenantId: string) =>
+        (
+          await db.withTenantScope({ ...scope, tenantId }, (c) =>
+            c.query(
+              "SELECT payload FROM webhook_deliveries WHERE payload->>'targetId'=$1 ORDER BY payload->>'action'",
+              [id]
+            )
+          )
+        ).rows.map((r) => r.payload);
+      const worker = new DocumentWorker(db, workerStore, new Resolver());
+      s3.fault.next = 'GET';
+      await expect(worker.process(tenantA, user, id)).rejects.toThrow();
+      expect(await events(tenantA)).toHaveLength(1);
+      expect((await call(tenantA, '/' + id + '/retry', 'POST')).status).toBe(202);
+      await worker.process(tenantA, user, id);
+      expect(await row(id)).toMatchObject({ status: 'indexed', vectors: 1 });
+      expect((await worker.process(tenantA, user, id)).status).toBe('already_indexed');
+      await db.withTenantScope(scope, (c) =>
+        c.query('UPDATE documents SET status=status WHERE id=$1', [id])
+      );
+      s3.fault.next = 'DELETE';
+      expect((await call(tenantA, '/' + id, 'DELETE')).status).toBe(422);
+      expect(await events(tenantA)).toEqual(
+        ['document.failed', 'document.indexed'].map((action) => ({
+          action,
+          eventId: expect.any(String),
+          tenantId: tenantA,
+          targetId: id,
+          occurredAt: expect.any(String)
+        }))
+      );
+      expect(await events(tenantB)).toEqual([]);
+      expect((await call(tenantA, '/' + id, 'DELETE')).status).toBe(204);
+    } finally {
+      await s3.close();
+    }
+  });
   it('uploads without an ACL, retries a worker read, lists the indexed document and deletes only its tenant object', async () => {
     const { s3, workerStore, call, upload, row, ask } = await s3Fixture();
     try {

@@ -64,6 +64,7 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
           [tenantId]
         );
         for (const table of [
+          'audit_logs',
           'token_reservations',
           'usage_records',
           'conversations',
@@ -492,6 +493,15 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
     const response = await f.ask();
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual({ error: 'PROVIDER_RATE_LIMITED' });
+    expect(
+      (
+        await db.withTenantScope(f.scope, (c) =>
+          c.query(
+            "SELECT a.action,a.metadata FROM audit_logs a JOIN usage_records u ON (u.tenant_id,u.id)=(a.tenant_id,a.target_id) WHERE a.tenant_id=app_tenant_id() AND a.target_type='usage_record'"
+          )
+        )
+      ).rows
+    ).toEqual([{ action: 'usage.rate_limited', metadata: {} }]);
     const ops = loadOperations({ PROVIDER_ALERT_REQUESTS: '1' });
     const summary = await providerUsage(db, f.scope, ops);
     expect(summary.groups).toEqual([
@@ -700,6 +710,15 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
       failure_code: 'USAGE_UNCONFIRMED'
     });
     expect(result.rows[0]?.duration_ms).toEqual(expect.any(Number));
+    expect(
+      (
+        await db.withTenantScope(f.scope, (c) =>
+          c.query(
+            "SELECT a.action,a.metadata FROM audit_logs a JOIN usage_records u ON (u.tenant_id,u.id)=(a.tenant_id,a.target_id) WHERE a.tenant_id=app_tenant_id() AND a.target_type='usage_record'"
+          )
+        )
+      ).rows
+    ).toEqual([{ action: 'usage.unconfirmed', metadata: {} }]);
   });
 
   it.each([0, 1])(

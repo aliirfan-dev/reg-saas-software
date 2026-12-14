@@ -1144,15 +1144,26 @@ try {
   await evaluate('window.confirm=()=>true');
   await clickControl('Pause');
   await hasText('support.escalated · Paused');
-  await fill('input[name=endpoint]', 'https://example.com/follow-up');
-  await evaluate(
-    "(()=>{const e=document.querySelector('select[name=event]');e.value='lead.follow_up_due';e.dispatchEvent(new Event('change',{bubbles:true}))})()"
-  );
-  await clickControl('Subscribe');
-  await clickControl('Dismiss key');
-  await hasText('lead.follow_up_due · Enabled');
+  const watched = [
+    'lead.follow_up_due',
+    'document.indexed',
+    'document.failed',
+    'run.awaiting_approval',
+    'usage.rate_limited'
+  ];
+  for (const action of watched) {
+    await fill('input[name=endpoint]', 'https://example.com/' + action);
+    await evaluate(
+      "(()=>{const e=document.querySelector('select[name=event]');e.value=" +
+        JSON.stringify(action) +
+        ";e.dispatchEvent(new Event('change',{bubbles:true}))})()"
+    );
+    await clickControl('Subscribe');
+    await clickControl('Dismiss key');
+    await hasText(action + ' · Enabled');
+  }
   await navigate(app.origin + '/dashboard/webhooks');
-  await hasText('lead.follow_up_due · Enabled');
+  for (const action of watched) await hasText(action + ' · Enabled');
   for (const width of [1440, 768, 390])
     await screenshot(
       width,

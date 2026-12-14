@@ -48,6 +48,17 @@ An audit insertion queues the delivery in the originating transaction. Run `pnpm
 - `customer.profile_updated`
 - `support_agent.revoked`
 - `lead.follow_up_due`
+- `document.indexed`
+- `document.failed`
+- `run.awaiting_approval`
+- `run.completed`
+- `run.failed`
+- `usage.rate_limited`
+- `usage.unconfirmed`
+
+### Processing events
+
+Apply 053 before enabling subscriptions. Document IDs identify processing attempts that reached indexing or failed during extraction, chunking or embedding. A real retry or reindex can emit a new outcome for the same document. Upload and deletion errors are excluded. Run IDs identify approval waits, completion and terminal failure, including unknown outcomes after interrupted calls. Check current state before acting on a delayed notification. Usage IDs identify upstream throttling or unconfirmed receipts. Neither is proof of a charge. Local quota rejections before dispatch do not emit provider failures. No filenames, prompts, error details or token totals are exported. Deduplicate by event ID and run events:tick for delivery.
 
 ### CRM follow-ups
 
