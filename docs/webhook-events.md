@@ -55,6 +55,15 @@ An audit insertion queues the delivery in the originating transaction. Run `pnpm
 - `run.failed`
 - `usage.rate_limited`
 - `usage.unconfirmed`
+- `quota.chatbots_reached`
+- `quota.documents_reached`
+- `quota.storage_reached`
+- `quota.requests_reached`
+- `quota.tokens_reached`
+
+### Capacity notifications (055)
+
+Subscribe before the first observation. Each events:tick samples current capacity only for workspaces with eligible subscriptions. A positive configured limit at or above capacity produces at most one event per resource, subscription period and workspace. The target is the subscription ID. Reservations count toward occupied capacity and can be temporary. This is a point-in-time observation, not proof of invoiced usage. Recheck current headroom before acting. Short crossings between samples may be missed. No historical backfill or notification for zero or unlimited resources. Existing delivery retries retain the same event ID.
 
 ### Processing events
 

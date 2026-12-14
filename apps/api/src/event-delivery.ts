@@ -3,6 +3,7 @@ import { Resolver } from 'node:dns/promises';
 import { request } from 'node:https';
 import { decryptCredential, encryptCredential } from '@rag/security';
 import type { Database, ScopedClient } from '@rag/database';
+import { queueQuotaEvents } from './customer-health.js';
 import { z } from 'zod';
 import { routableIPv4, websiteUrl } from './demo-website.js';
 const eventType = z.enum([
@@ -52,7 +53,12 @@ const eventType = z.enum([
   'run.completed',
   'run.failed',
   'usage.rate_limited',
-  'usage.unconfirmed'
+  'usage.unconfirmed',
+  'quota.chatbots_reached',
+  'quota.documents_reached',
+  'quota.storage_reached',
+  'quota.requests_reached',
+  'quota.tokens_reached'
 ]);
 const uuid = z.uuid();
 const json = (v: unknown, status = 200) =>
@@ -228,6 +234,9 @@ export async function deliverOne(db: Database, tenant: string, send = post) {
       return fn(c);
     });
   const row = await scope(async (c) => {
+    // A concurrent sampler may commit deliveries while this transaction
+    // waits on the period index. Claim against the pick statement's clock.
+    await queueQuotaEvents(c);
     await c.query(
       "UPDATE webhook_deliveries SET state='dead',lease=NULL WHERE tenant_id=app_tenant_id() AND state='sending' AND attempts>=5 AND next_at<=now()"
     );
@@ -237,7 +246,7 @@ export async function deliverOne(db: Database, tenant: string, send = post) {
  JOIN webhook_subscriptions s ON s.tenant_id=d.tenant_id AND s.id=d.subscription_id
  JOIN tenant_memberships m ON m.tenant_id=s.tenant_id AND m.user_id=s.owner_id AND m.status='active' AND m.role='client_owner'
  JOIN users u ON u.id=m.user_id AND u.status='active' JOIN tenants t ON t.id=s.tenant_id AND t.status IN('active','trial')
- WHERE d.tenant_id=app_tenant_id() AND s.enabled AND d.state IN('pending','sending') AND d.next_at<=now() AND d.attempts<5 ORDER BY d.next_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED)
+ WHERE d.tenant_id=app_tenant_id() AND s.enabled AND d.state IN('pending','sending') AND d.next_at<=statement_timestamp() AND d.attempts<5 ORDER BY d.next_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED)
  UPDATE webhook_deliveries d SET state='sending',lease=gen_random_uuid(),attempts=attempts+1,next_at=now()+interval '1 minute' FROM pick p WHERE d.id=p.id AND d.tenant_id=app_tenant_id() RETURNING d.*,p.endpoint,p.key_version,p.encrypted_key`)
     ).rows[0];
   });

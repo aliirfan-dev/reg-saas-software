@@ -46,6 +46,10 @@ Apply migration 054 before the workspace API. Current readiness and first eviden
 
 Check the setup links in Chrome with an authorized and an unrelated tenant. The chatbot, instruction, diagnostics, knowledge, workflow and playground views must resolve the selected membership and remount stateful editors on workspace changes.
 
+### Quota notification acceptance (055)
+
+Use the existing events:tick worker after 055. Check simultaneous dispatchers with the same tenant, period rollover, reserved capacity and isolation in quotas.integration.test.ts. A subscribed workspace must get one event per reached resource and effective period. The delivery fixture returns a local 204 without sending traffic. The browser reloads a token-boundary subscription. User-configurable warning percentages and external delivery remain outside this evidence.
+
 ### Rollout boundaries
 
 Apply 040 and 041 in sequence through the serialized migration runner before exposing the new API. Replace API, event worker and consumer code before enabling new subscriptions. Existing scopes do not expand. Previous v1 deliveries keep their original bodies. Old receiver builds can reject unknown actions. Pause new subscriptions and drain in-flight deliveries before rolling application code back. Keep the expanded constraints and audit history in place. Never delete consent, payment or event records to make a downgrade succeed.

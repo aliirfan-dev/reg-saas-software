@@ -729,7 +729,7 @@ live('HTTP security integration', () => {
       .filter((line) => line.startsWith('- `'))
       .map((line) => line.slice(3, -1));
     expect(info.events).toEqual(documented);
-    expect(new Set(documented).size).toBe(47);
+    expect(new Set(documented).size).toBe(52);
     // Check all database constraints and the transactional trigger without persisting subscriptions.
     await expect(
       db.withTenantScope(scope, async (c) => {

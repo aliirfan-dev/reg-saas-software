@@ -3,6 +3,10 @@ import { getEntitlement } from './billing/entitlements.js';
 import { periodConsumption } from './token-budget.js';
 
 export async function capacitySummary(c: ScopedClient) {
+  const { summary } = await capacitySnapshot(c);
+  return summary;
+}
+async function capacitySnapshot(c: ScopedClient) {
   const at = (await c.query('SELECT statement_timestamp()::text AS at')).rows[0]!.at;
   const { subscription, allowed } = await getEntitlement(c, at);
   const period = subscription ? await periodConsumption(c, subscription.id, at) : null;
@@ -34,13 +38,55 @@ export async function capacitySummary(c: ScopedClient) {
     }
   );
   return {
-    allowed,
-    asOf: at,
-    periodStart: period?.start ?? null,
-    periodEnd: subscription?.ends_at ?? null,
-    reservedTokens: period?.reserved ?? null,
-    resources
+    subscriptionId: subscription?.id,
+    summary: {
+      allowed,
+      asOf: at,
+      periodStart: period?.start ?? null,
+      periodEnd: subscription?.ends_at ?? null,
+      reservedTokens: period?.reserved ?? null,
+      resources
+    }
   };
+}
+
+const quotaActions: Record<string, string> = {
+  chatbots: 'quota.chatbots_reached',
+  documents: 'quota.documents_reached',
+  storageBytes: 'quota.storage_reached',
+  requests: 'quota.requests_reached',
+  tokens: 'quota.tokens_reached'
+};
+
+// Observe once per events tick, never on the provider request path.
+export async function queueQuotaEvents(c: ScopedClient) {
+  const subscriptions = await c.query<{ event_type: string }>(
+    "SELECT DISTINCT s.event_type FROM webhook_subscriptions s JOIN tenants t ON t.id=s.tenant_id JOIN tenant_memberships m ON m.tenant_id=s.tenant_id AND m.user_id=s.owner_id JOIN users u ON u.id=m.user_id WHERE s.tenant_id=app_tenant_id() AND s.enabled AND s.event_type=ANY($1::text[]) AND t.status IN ('active','trial') AND m.status='active' AND m.role='client_owner' AND u.status='active'",
+    [Object.values(quotaActions)]
+  );
+  if (!subscriptions.rows.length) return;
+  const interested = new Set(subscriptions.rows.map((s) => s.event_type));
+  const { summary: capacity, subscriptionId } = await capacitySnapshot(c);
+  if (!capacity.allowed || !capacity.periodStart) return;
+  const reached = capacity.resources.flatMap(({ resource, limit, used }) => {
+    const action = quotaActions[resource];
+    return action &&
+      interested.has(action) &&
+      limit !== null &&
+      limit > 0 &&
+      used !== null &&
+      BigInt(used) >= BigInt(limit)
+      ? [action]
+      : [];
+  });
+  if (!reached.length) return;
+  if (!subscriptionId) return;
+  await c.query(
+    `INSERT INTO audit_logs(tenant_id,action,target_type,target_id,metadata)
+ SELECT app_tenant_id(),action,'quota_period',$1,jsonb_build_object('period',extract(epoch from $2::timestamptz)::text)
+ FROM unnest($3::text[]) action ORDER BY action ON CONFLICT DO NOTHING`,
+    [subscriptionId, capacity.periodStart, reached]
+  );
 }
 
 export async function customerHealth(c: ScopedClient) {

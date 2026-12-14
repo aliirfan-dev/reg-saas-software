@@ -1,4 +1,5 @@
 import { meteredProviderCall, TokenBudgetExceeded } from './token-budget.js';
+import { deliverOne } from './event-delivery.js';
 import { capacitySummary } from './customer-health.js';
 import { requestContext, providerUsage, loadOperations } from './operations.js';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -161,6 +162,73 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
     return { scope, post, ask, providerHttp, botId };
   }
 
+  it('queues each reached boundary once under concurrent event ticks and rearms for the next term', async () => {
+    const f = await fixture(
+      { chatbots: 1, documents: 1, storageBytes: 1, tokens: 5, requests: 1 },
+      true
+    );
+    const other = await fixture({ tokens: 5 });
+    const tenant = f.scope.tenantId;
+    const sql = (query: string, values: unknown[] = []) =>
+      db.withTenantScope(f.scope, (c) => c.query(query, values));
+    const expected = [
+      'quota.chatbots_reached',
+      'quota.documents_reached',
+      'quota.storage_reached',
+      'quota.tokens_reached',
+      'quota.requests_reached'
+    ];
+    // The app cannot delete delivery history. Clean only this random fixture via the fixture owner.
+    onTestFinished(async () => {
+      const cleanup = createDatabase(process.env.MIGRATION_DATABASE_URL!);
+      try {
+        await cleanup.query('DELETE FROM webhook_deliveries WHERE tenant_id=$1', [tenant]);
+        await cleanup.query('DELETE FROM webhook_subscriptions WHERE tenant_id=$1', [tenant]);
+      } finally {
+        await cleanup.close();
+      }
+    });
+    await sql(
+      "INSERT INTO webhook_subscriptions(tenant_id,owner_id,event_type,endpoint,encrypted_key) SELECT app_tenant_id(),app_user_id(),a,'https://example.invalid/limits',$2 FROM unnest($1::text[]) a",
+      [expected, encryptCredential(randomUUID())]
+    );
+    const send = vi.fn(async () => 204);
+    const tick = () => deliverOne(db, tenant, send);
+    const events = async () =>
+      (
+        await sql('SELECT payload FROM webhook_deliveries WHERE tenant_id=app_tenant_id()')
+      ).rows.map((r) => r.payload);
+    await Promise.all([tick(), tick()]);
+    expect((await events()).map((e) => e.action).sort()).toEqual(expected.slice(0, 3).sort());
+    await sql(
+      'INSERT INTO token_reservations(tenant_id,reserved_tokens) VALUES(app_tenant_id(),5)'
+    );
+    await Promise.all([tick(), tick(), tick()]);
+    const rows = await events();
+    expect(rows.map((e) => e.action).sort()).toEqual(expected.sort());
+    expect(send).toHaveBeenCalledTimes(5);
+    expect(
+      (
+        await sql(
+          "SELECT count(*)::int AS delivered FROM webhook_deliveries WHERE tenant_id=app_tenant_id() AND state='delivered'"
+        )
+      ).rows[0]?.delivered
+    ).toBe(5);
+    await tick();
+    expect(send).toHaveBeenCalledTimes(5);
+    expect(
+      (
+        await db.withTenantScope(other.scope, (c) =>
+          c.query('SELECT id FROM webhook_deliveries WHERE tenant_id=$1', [tenant])
+        )
+      ).rows
+    ).toEqual([]);
+    await sql(
+      "UPDATE subscriptions SET starts_at=now()-interval '30 minutes' WHERE tenant_id=app_tenant_id()"
+    );
+    await tick();
+    expect(await events()).toHaveLength(10);
+  });
   it('reports resource headroom using the billing period and outstanding reservations', async () => {
     const f = await fixture(
       { tokens: 100, requests: 5, chatbots: 2, documents: 3, storageBytes: 20 },

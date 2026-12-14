@@ -1178,7 +1178,8 @@ try {
     'document.indexed',
     'document.failed',
     'run.awaiting_approval',
-    'usage.rate_limited'
+    'usage.rate_limited',
+    'quota.tokens_reached'
   ];
   for (const action of watched) {
     await fill('input[name=endpoint]', 'https://example.com/' + action);
