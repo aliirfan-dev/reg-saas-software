@@ -1,13 +1,20 @@
+import { selectedWorkspace } from '../selected-workspace';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { PageIntro } from '../page-intro';
 import Studio from './studio';
-export default async function Page() {
+export default async function Page({
+  searchParams
+}: {
+  searchParams: Promise<{ tenant?: string | string[] }>;
+}) {
   const headers = { cookie: (await cookies()).toString() },
     api = process.env.API_BASE_URL;
   const me = await fetch(api + '/v1/me', { headers, cache: 'no-store' });
   if (me.status === 401) redirect('/login');
-  const membership = me.ok ? (await me.json()).memberships[0] : null;
+  const membership = me.ok
+    ? selectedWorkspace((await me.json()).memberships, (await searchParams).tenant)
+    : null;
   if (membership?.role !== 'client_owner')
     return <main className="state">Workspace owner access required.</main>;
   const path = '/tenants/' + membership.tenantId + '/workflows';
@@ -21,7 +28,7 @@ export default async function Page() {
         icon="chatbots"
         description="Route questions to authorized assistants and review each execution."
       />
-      <Studio path={'/api' + path} initial={await r.json()} />
+      <Studio key={path} path={'/api' + path} initial={await r.json()} />
     </main>
   );
 }

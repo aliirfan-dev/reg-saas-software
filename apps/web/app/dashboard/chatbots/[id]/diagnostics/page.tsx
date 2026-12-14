@@ -1,3 +1,4 @@
+import { selectedWorkspace } from '../../../selected-workspace';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
@@ -28,14 +29,23 @@ type Diagnostic = {
   providers: { kind: string; model: string; provider: string; validated_at: string | null }[];
   entitlement: { status: string; usageAllowed: boolean };
 };
-export default async function Diagnostics({ params }: { params: Promise<{ id: string }> }) {
+export default async function Diagnostics({
+  params,
+  searchParams
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ tenant?: string | string[] }>;
+}) {
   const { id } = await params,
     headers = { cookie: (await cookies()).toString() },
     api = process.env.API_BASE_URL;
   const me = await fetch(api + '/v1/me', { headers, cache: 'no-store' });
   if (me.status === 401) redirect('/login');
   if (!me.ok) return <main className="state">Unable to check your session.</main>;
-  const tenant = (await me.json()).memberships[0]?.tenantId;
+  const tenant = selectedWorkspace(
+    (await me.json()).memberships,
+    (await searchParams).tenant
+  )?.tenantId;
   if (!tenant || !/^[a-f0-9-]{36}$/i.test(id))
     return <main className="state">Chatbot unavailable.</main>;
   const r = await fetch(api + '/v1/tenants/' + tenant + '/chatbots/' + id + '/diagnostics', {
@@ -45,7 +55,8 @@ export default async function Diagnostics({ params }: { params: Promise<{ id: st
   if (!r.ok)
     return (
       <main className="state">
-        Chatbot diagnostics unavailable. <Link href="/dashboard/chatbots">Back to chatbots</Link>
+        Chatbot diagnostics unavailable.{' '}
+        <Link href={'/dashboard/chatbots?tenant=' + tenant}>Back to chatbots</Link>
       </main>
     );
   const d = (await r.json()) as Diagnostic;
@@ -67,7 +78,7 @@ export default async function Diagnostics({ params }: { params: Promise<{ id: st
           {d.documents.indexed} indexed · {d.documents.processing} processing · {d.documents.failed}{' '}
           failed
         </p>
-        <Link href="/dashboard/knowledge-base">Review documents</Link>
+        <Link href={'/dashboard/knowledge-base?tenant=' + tenant}>Review documents</Link>
       </section>
       <section className="panel">
         <h2>Execution analytics</h2>
@@ -148,7 +159,7 @@ export default async function Diagnostics({ params }: { params: Promise<{ id: st
           ))
         )}
       </section>
-      <Link href="/dashboard/chatbots">Back to chatbots</Link>
+      <Link href={'/dashboard/chatbots?tenant=' + tenant}>Back to chatbots</Link>
     </main>
   );
 }

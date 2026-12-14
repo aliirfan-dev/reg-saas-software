@@ -76,6 +76,7 @@ export default async function Workspace({
     status: string;
     registeredAt: string;
     subscription: { plan: string | null; status: string; periodEndsAt: string | null } | null;
+    milestones?: { step: string; at: string }[];
     onboarding: Record<'chatbot' | 'upload' | 'indexing' | 'allowedWebsite' | 'answered', boolean>;
   };
   return (
@@ -181,32 +182,59 @@ export default async function Workspace({
           <span>Authorized tenant members</span>
         </article>
       </div>
-      <section className="panel">
+      <section id="setup" className="panel">
         <h2>Workspace setup</h2>
-        <ul>
+        {data.milestones && (
+          <p>
+            Current status and earliest recorded evidence in UTC. Older steps may have no recorded
+            date.
+          </p>
+        )}
+        <ul className="stack">
           {(
             [
               ['chatbot', 'Create a chatbot', '/dashboard/chatbots'],
               ['upload', 'Upload a source document', '/dashboard/knowledge-base'],
               ['indexing', 'Index a document', '/dashboard/knowledge-base'],
-              ['answered', 'Receive a provider-backed chat answer', '/dashboard/playground'],
+              ['answered', 'Record a successful chat provider call', '/dashboard/playground'],
               [
                 'allowedWebsite',
                 'Configure an allowed website for an active chatbot',
                 '/dashboard/chatbots'
               ]
             ] as const
-          ).map(([step, label, href]) => (
-            <li key={step}>
-              <Link href={href}>{label}</Link> · {data.onboarding[step] ? 'Complete' : 'Pending'}
-            </li>
-          ))}
+          ).map(([step, label, href]) => {
+            const observed = data.milestones?.find((item) => item.step === step);
+            return (
+              <li key={step}>
+                <Link href={href + '?tenant=' + tenantId}>{label}</Link>{' '}
+                {data.onboarding[step] ? 'Complete' : 'Pending'}
+                {observed && (
+                  <div>
+                    First recorded{' '}
+                    <time dateTime={observed.at}>
+                      {new Date(observed.at).toISOString().slice(0, 16).replace('T', ' ')}
+                    </time>
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
+        {data.milestones && (
+          <p>
+            First saved assistant reply{' '}
+            {data.milestones
+              .find((item) => item.step === 'conversation')
+              ?.at.slice(0, 16)
+              .replace('T', ' ') ?? 'pending'}
+          </p>
+        )}
         <div className="actions">
-          <Link className="button" href="/dashboard/chatbots">
+          <Link className="button" href={'/dashboard/chatbots?tenant=' + tenantId}>
             Manage chatbots
           </Link>
-          <Link href="/dashboard/knowledge-base">Open knowledge base</Link>
+          <Link href={'/dashboard/knowledge-base?tenant=' + tenantId}>Open knowledge base</Link>
         </div>
       </section>
     </main>

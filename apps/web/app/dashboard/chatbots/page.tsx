@@ -1,3 +1,4 @@
+import { selectedWorkspace } from '../selected-workspace';
 import Link from 'next/link';
 import { PageIntro } from '../page-intro';
 import { cookies } from 'next/headers';
@@ -20,20 +21,26 @@ type Bot = {
   archived_at: string | null;
 };
 type ChatProviderOption = { id: string; kind: string; provider: string; model: string };
-export default async function Chatbots() {
+export default async function Chatbots({
+  searchParams
+}: {
+  searchParams: Promise<{ tenant?: string | string[] }>;
+}) {
   const cookie = (await cookies()).toString(),
     api = process.env.API_BASE_URL;
   const me = await fetch(`${api}/v1/me`, { headers: { cookie }, cache: 'no-store' });
   if (me.status === 401) redirect('/login');
+  if (!me.ok) return <main className="state">Unable to check your session.</main>;
   const user = (await me.json()) as { memberships: { tenantId: string; role: string }[] };
-  const tenantId = user.memberships[0]?.tenantId;
+  const membership = selectedWorkspace(user.memberships, (await searchParams).tenant);
+  const tenantId = membership?.tenantId;
   if (!tenantId) return <main className="state">No tenant workspace is assigned.</main>;
   const r = await fetch(`${api}/v1/tenants/${tenantId}/chatbots`, {
     headers: { cookie },
     cache: 'no-store'
   });
   if (!r.ok) return <main className="state">Unable to load chatbots.</main>;
-  const canPublish = user.memberships[0]?.role === 'client_owner';
+  const canPublish = membership?.role === 'client_owner';
   const configuredProviders = canPublish
     ? await fetch(`${api}/v1/tenants/${tenantId}/providers`, {
         headers: { cookie },
@@ -53,10 +60,11 @@ export default async function Chatbots() {
         section="Studio"
         icon="chatbots"
       />
-      {user.memberships[0]?.role === 'client_owner' && (
-        <Link href="/dashboard/workflows">Workflow studio</Link>
+      {membership?.role === 'client_owner' && (
+        <Link href={'/dashboard/workflows?tenant=' + tenantId}>Workflow studio</Link>
       )}
       <BotManager
+        key={tenantId}
         tenantId={tenantId}
         canPublish={canPublish}
         initialBots={(await r.json()) as Bot[]}

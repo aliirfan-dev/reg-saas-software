@@ -51,7 +51,7 @@ export async function workspaceActivity(c: ScopedClient, page: number) {
  WITH timeline AS (
  SELECT id,created_at,'workspace.registered' AS event FROM tenants WHERE id=app_tenant_id()
  UNION ALL SELECT id,created_at,'assistant.created' FROM chatbots WHERE tenant_id=app_tenant_id()
- UNION ALL SELECT id,created_at,'document.uploaded' FROM documents WHERE tenant_id=app_tenant_id() AND deleted_at IS NULL
+ UNION ALL SELECT id,created_at,'document.uploaded' FROM documents WHERE tenant_id=app_tenant_id() AND deleted_at IS NULL AND error_code IS DISTINCT FROM 'UPLOAD_INCOMPLETE' AND error_code IS DISTINCT FROM 'DELETE_FAILED'
  UNION ALL SELECT id,created_at,action FROM audit_logs WHERE tenant_id=app_tenant_id() AND action=ANY($1::text[])
  UNION ALL (SELECT id,created_at,'chat.first_success' FROM usage_records WHERE tenant_id=app_tenant_id() AND kind='chat' AND outcome='succeeded' ORDER BY created_at,id LIMIT 1)
  )

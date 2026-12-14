@@ -40,6 +40,12 @@ Document route integration checks storage read failure, successful retry, duplic
 
 Upgrade receivers before enabling new event types. Roll back subscriptions before rolling back consumers. Retain delivery history.
 
+### Workspace setup (054)
+
+Apply migration 054 before the workspace API. Current readiness and first evidence are independent. The owner view retains first observations after deletion. Earlier records can only provide existing chatbot creation, retained processing document creation, indexing audit times since 053 and successful chat receipt times and saved assistant message times. The latter is separate from a provider receipt, which does not guarantee delivery. A configured origin does not establish an installed widget. The workspace summary exported through delegated tools does not include the owner timeline. The runtime role cannot write historical milestones directly.
+
+Check the setup links in Chrome with an authorized and an unrelated tenant. The chatbot, instruction, diagnostics, knowledge, workflow and playground views must resolve the selected membership and remount stateful editors on workspace changes.
+
 ### Rollout boundaries
 
 Apply 040 and 041 in sequence through the serialized migration runner before exposing the new API. Replace API, event worker and consumer code before enabling new subscriptions. Existing scopes do not expand. Previous v1 deliveries keep their original bodies. Old receiver builds can reject unknown actions. Pause new subscriptions and drain in-flight deliveries before rolling application code back. Keep the expanded constraints and audit history in place. Never delete consent, payment or event records to make a downgrade succeed.

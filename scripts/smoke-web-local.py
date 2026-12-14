@@ -166,7 +166,7 @@ def main():
             historical = directory / "historical"
             historical.mkdir()
             baseline = int(os.environ.get("SMOKE_BASELINE","39"))
-            if baseline not in (39,43,44,45,46,47,48,49,50,51,52):
+            if baseline not in (39,43,44,45,46,47,48,49,50,51,52,53):
                 raise RuntimeError("Unsupported smoke baseline")
             for path in Path("packages/database/migrations").glob("*.sql"):
                 if int(path.name.split("_")[0]) <= baseline:
@@ -187,6 +187,8 @@ def main():
                   VALUES(:'tid',:'uid','https://upgrade.invalid','support.opened',uuid_send(gen_random_uuid()));
                 INSERT INTO audit_logs(tenant_id,action,target_type,target_id) VALUES(:'tid','support.opened','ticket',gen_random_uuid());
             """)
+            if baseline == 53:
+                query("""INSERT INTO chatbots(tenant_id,name) SELECT id,'Legacy setup' FROM tenants WHERE slug='upgrade';""")
             snapshot = """SELECT md5(row(a.token_hash,a.scope,a.revoked_at,g.token_hash,g.purpose,g.expires_at,
                 g.revoked_at,g.consumed_at,d.payload,d.state,d.event_id,s.encrypted_key)::text)
                 FROM support_agents a JOIN support_grants g ON g.agent_id=a.id
@@ -202,6 +204,8 @@ def main():
                 raise RuntimeError("Upgrade changed an existing credential, grant or queued delivery")
             if query("SELECT count(*) FROM schema_migrations") != str(len(list(Path("packages/database/migrations").glob("*.sql")))):
                 raise RuntimeError("Incomplete migration ledger")
+            if baseline == 53 and query("SELECT step FROM workspace_milestones WHERE tenant_id=(SELECT id FROM tenants WHERE slug='upgrade')") != "chatbot":
+                raise RuntimeError("Invalid historical setup evidence")
             print(f"PASS migration {baseline:03} to current, original scope, lifetime, grant and queued webhook preserved.")
             return
         # Exercise the one-shot entry point before any tests enqueue provider work.

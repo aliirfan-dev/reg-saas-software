@@ -1864,6 +1864,64 @@ live('HTTP security integration', () => {
       );
     }
   });
+  it('preserves first setup observations after deletion and isolates milestone access', async () => {
+    const auth = new AuthenticationService(db);
+    const registration = await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Setup history'
+    );
+    const principal = (await auth.principal(registration!.token))!;
+    const workspace = [...principal.memberships.keys()][0]!;
+    const scope = { tenantId: workspace, userId: principal.userId };
+    const load = async () =>
+      (
+        await handler(
+          request('/v1/tenants/' + workspace + '/workspace', {
+            headers: { cookie: 'session=' + registration!.token }
+          })
+        )
+      ).json();
+    expect((await load()).milestones).toEqual([]);
+    const id = crypto.randomUUID();
+    await db.withTenantScope(scope, (c) =>
+      c.query(
+        "INSERT INTO documents(id,tenant_id,storage_key,filename,mime_type,byte_size,error_code) VALUES($1,app_tenant_id(),$1::uuid::text,'pending.txt','text/plain',1,'UPLOAD_INCOMPLETE')",
+        [id]
+      )
+    );
+    expect(await load()).toMatchObject({ onboarding: { upload: false }, milestones: [] });
+    await db.withTenantScope(scope, async (c) => {
+      await c.query('UPDATE documents SET error_code=NULL WHERE id=$1', [id]);
+      await c.query(
+        "INSERT INTO usage_records(tenant_id,kind,outcome,provider,model) VALUES(app_tenant_id(),'chat','failed','fixture','chat')"
+      );
+    });
+    const first = (await load()).milestones;
+    expect(first).toEqual([{ step: 'upload', at: expect.any(String) }]);
+    await db.withTenantScope(scope, async (c) => {
+      await c.query('DELETE FROM documents WHERE id=$1', [id]);
+      await c.query(
+        "INSERT INTO usage_records(tenant_id,kind,outcome,provider,model) SELECT app_tenant_id(),'chat','succeeded','fixture','chat' FROM generate_series(1,2)"
+      );
+    });
+    expect(await load()).toMatchObject({
+      onboarding: { upload: false, answered: true },
+      milestones: [first[0], { step: 'answered', at: expect.any(String) }]
+    });
+    expect(
+      (
+        await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+          c.query('SELECT step FROM workspace_milestones WHERE tenant_id=$1', [workspace])
+        )
+      ).rows
+    ).toEqual([]);
+    await expect(
+      db.withTenantScope(scope, (c) =>
+        c.query('DELETE FROM workspace_milestones WHERE tenant_id=app_tenant_id()')
+      )
+    ).rejects.toMatchObject({ code: '42501' });
+  });
   it('returns the permanent workspace reference and setup evidence only to an authorized session', async () => {
     const session = await new AuthenticationService(db).login(
       'http-owner@example.invalid',
@@ -1880,6 +1938,10 @@ live('HTTP security integration', () => {
     expect(await result.json()).toMatchObject({
       customerId: 'CUS-' + tenant.toUpperCase(),
       onboarding: { chatbot: true, allowedWebsite: true },
+      milestones: expect.arrayContaining([
+        expect.objectContaining({ step: 'chatbot', at: expect.any(String) }),
+        expect.objectContaining({ step: 'allowedWebsite', at: expect.any(String) })
+      ]),
       name: 'HTTP'
     });
     expect(

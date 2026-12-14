@@ -1104,6 +1104,35 @@ try {
     await navigate(new URL(path, app).href);
     await until(() => recordedEntries > prior, 'Workspace entry was not recorded');
   }
+  await hasText('First recorded');
+  await hasText('First saved assistant reply pending');
+  assert.equal(
+    await evaluate(
+      "Array.from(document.querySelectorAll('#setup a')).filter(a=>new URL(a.href).searchParams.get('tenant')===" +
+        JSON.stringify(tenantId) +
+        ').length'
+    ),
+    7
+  );
+  for (const width of [1440, 768, 390])
+    await screenshot(
+      width,
+      width === 390 ? 844 : 1024,
+      'setup-' + width + '.png',
+      width === 390,
+      '#setup'
+    );
+  for (const [path, title] of [
+    ['chatbots', 'Chatbots'],
+    ['knowledge-base', 'Knowledge base'],
+    ['playground', 'RAG playground']
+  ]) {
+    await navigate(new URL('/dashboard/' + path + '?tenant=' + otherTenant, app).href);
+    await hasText('No tenant workspace is assigned.');
+    await navigate(new URL('/dashboard/' + path + '?tenant=' + tenantId, app).href);
+    await hasText(title);
+    await until(() => evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  }
   await navigate(new URL('/dashboard/workspace/health', app).href);
   await hasText('Sessions observed in 30 days · 1');
   await hasText('2 measured · median 100 ms · p95 118 ms');

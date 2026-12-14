@@ -142,6 +142,15 @@ live('document HTTP upload workflow', () => {
       )
     );
     expect(document.rows[0]).toMatchObject({ status: 'indexed', vectors: '1' });
+    expect(
+      (
+        await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+          c.query(
+            'SELECT step FROM workspace_milestones WHERE tenant_id=app_tenant_id() ORDER BY step'
+          )
+        )
+      ).rows
+    ).toEqual(expect.arrayContaining([{ step: 'upload' }, { step: 'indexing' }]));
     const forbidden = await handler(
       new Request(`https://app.test/v1/tenants/${tenantB}/documents`, {
         headers: { cookie: `session=${session}; csrf=${csrf}` }

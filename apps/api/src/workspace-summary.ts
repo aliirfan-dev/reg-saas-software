@@ -6,6 +6,7 @@ export async function workspaceSummary(client: ScopedClient) {
     SELECT id,name,status,created_at,
       (SELECT count(*)::int FROM chatbots WHERE tenant_id=t.id) AS bots,
       (SELECT count(*)::int FROM documents WHERE tenant_id=t.id AND deleted_at IS NULL) AS documents,
+      EXISTS(SELECT 1 FROM documents WHERE tenant_id=t.id AND deleted_at IS NULL AND error_code IS DISTINCT FROM 'UPLOAD_INCOMPLETE' AND status NOT IN ('deleting','deleted') AND error_code IS DISTINCT FROM 'DELETE_FAILED') AS uploaded,
       (SELECT count(*)::int FROM documents WHERE tenant_id=t.id AND deleted_at IS NULL AND status='indexed') AS indexed,
       (SELECT count(*)::int FROM tenant_memberships WHERE tenant_id=t.id) AS members,
       (SELECT count(*)::int FROM conversations WHERE tenant_id=t.id) AS conversations,
@@ -34,7 +35,7 @@ export async function workspaceSummary(client: ScopedClient) {
       : null,
     onboarding: {
       chatbot: row.bots > 0,
-      upload: row.documents > 0,
+      upload: row.uploaded,
       indexing: row.indexed > 0,
       allowedWebsite: row.website,
       answered: row.answered

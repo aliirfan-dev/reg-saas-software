@@ -392,7 +392,9 @@ export default function BotManager({
                       </button>
                     )}
                     {b.is_active && (
-                      <Link href={`/dashboard/playground?chatbot=${b.id}`}>Test assistant</Link>
+                      <Link href={`/dashboard/playground?chatbot=${b.id}&tenant=${tenantId}`}>
+                        Test assistant
+                      </Link>
                     )}
                     {canPublish && (
                       <button type="button" onClick={() => openSettingsEditor(b)}>
@@ -405,7 +407,9 @@ export default function BotManager({
                       </button>
                     )}
                     {canPublish && (
-                      <Link href={`/dashboard/chatbots/${b.id}/instructions`}>Instructions</Link>
+                      <Link href={`/dashboard/chatbots/${b.id}/instructions?tenant=${tenantId}`}>
+                        Instructions
+                      </Link>
                     )}
                     {canPublish && (
                       <button onClick={() => void toggleMemory(b, 'workspace')}>
@@ -432,7 +436,9 @@ export default function BotManager({
                     )}
                   </>
                 )}
-                <Link href={`/dashboard/chatbots/${b.id}/diagnostics`}>Diagnostics</Link>
+                <Link href={`/dashboard/chatbots/${b.id}/diagnostics?tenant=${tenantId}`}>
+                  Diagnostics
+                </Link>
               </section>
             </div>
           ))}

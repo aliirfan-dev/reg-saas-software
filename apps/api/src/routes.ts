@@ -1818,6 +1818,15 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
             : null;
         return {
           ...summary,
+          ...(principal.memberships.get(workspaceId) === 'client_owner'
+            ? {
+                milestones: (
+                  await c.query(
+                    'SELECT step,observed_at AS at FROM workspace_milestones WHERE tenant_id=app_tenant_id() ORDER BY observed_at,step'
+                  )
+                ).rows
+              }
+            : {}),
           emailVerifiedAt: verification.rows[0]?.verified_at ?? null,
           ...(contact
             ? {

@@ -212,6 +212,15 @@ describe('tenant plan quotas at the authenticated API', { timeout: 30_000 }, () 
       expect(response.status).toBe(200);
       const answer = await response.json();
       expect(answer.status).toBe(indexed ? 'answered' : 'no_context');
+      expect(
+        (
+          await db.withTenantScope(f.scope, (c) =>
+            c.query(
+              "SELECT step FROM workspace_milestones WHERE tenant_id=app_tenant_id() AND step='conversation'"
+            )
+          )
+        ).rows
+      ).toEqual(indexed ? [{ step: 'conversation' }] : []);
       const rows = await db.withTenantScope(f.scope, (c) =>
         c.query(
           'SELECT role,content FROM messages WHERE tenant_id=app_tenant_id() AND conversation_id=$1 ORDER BY role',
