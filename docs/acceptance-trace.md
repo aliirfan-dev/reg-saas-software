@@ -60,6 +60,10 @@ Widget settings checks initial HTML for the exact configured script, bot and API
 
 The workflow integration test covers owner approval, cross-workspace rejection, concurrent ticks and one metadata-only delivery per enabled subscription. Missing subscribers fail the step. Delivery uses a test transport. The Chrome check saves and reloads the notification node and checks the duplicate guard. Migrate through 056 and drain all older tick workers before saving signal steps. Older workers can advance past unknown step kinds without dispatch. Pause these workflows and drain or cancel affected runs before rollback. Keep their version history and pending deliveries.
 
+### Widget startup (057)
+
+Migrate before updating the API, allow the startup suffix through the public proxy and refresh cached widget scripts. Owners use a short-lived diagnostic on a saved HTTPS origin. The fragment can be read by site scripts and a browser history entry can retain it. The random code grants no access and expires in five minutes. A report can be simulated by someone holding the code. Never use it as proof of ownership, a verified identity or a billing event. Do not use this check on fragment-routed sites. Chrome loads a separate disposable HTTPS page on an allowed origin with the diagnostic fragment, then checks the owner report. No external site, message or provider is exercised.
+
 ### Rollout boundaries
 
 Apply 040 and 041 in sequence through the serialized migration runner before exposing the new API. Replace API, event worker and consumer code before enabling new subscriptions. Existing scopes do not expand. Previous v1 deliveries keep their original bodies. Old receiver builds can reject unknown actions. Pause new subscriptions and drain in-flight deliveries before rolling application code back. Keep the expanded constraints and audit history in place. Never delete consent, payment or event records to make a downgrade succeed.

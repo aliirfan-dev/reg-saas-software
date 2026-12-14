@@ -255,6 +255,43 @@ live('document HTTP upload workflow', () => {
       found: true
     });
     expect(reads).toBe(2);
+    const origin = new URL(url).origin;
+    const start = () => post('challenge', { chatbotId: bot, origin });
+    const { challenge } = await (await start()).json();
+    expect(challenge).toBeTruthy();
+    const poll = (tenant = tenantA) =>
+      post('observation', { chatbotId: bot, origin, challenge }, tenant);
+    expect((await poll(tenantB)).status).toBe(403);
+    const observe = (value: string, from = origin) =>
+      handleApiRequest(
+        new Request(api + '/v1/public/chatbots/' + pub + '/startup', {
+          method: 'POST',
+          headers: { origin: from, 'content-type': 'application/json' },
+          body: JSON.stringify({ challenge: value })
+        }),
+        services
+      );
+    expect((await observe(challenge, 'https://other.example.com')).status).toBe(403);
+    expect((await observe(crypto.randomUUID())).status).toBe(204);
+    expect(await (await poll()).json()).toEqual({ observedAt: null });
+    for (const res of await Promise.all([observe(challenge), observe(challenge)]))
+      expect(res.status).toBe(204);
+    expect((await (await poll()).json()).observedAt).toBeTruthy();
+    const audited = (tenantId: string) =>
+      db.withTenantScope({ tenantId, userId: user }, (c) =>
+        c.query("SELECT id FROM audit_logs WHERE action='widget.observed' AND target_id=$1", [bot])
+      );
+    expect((await audited(tenantA)).rows).toHaveLength(1);
+    expect((await audited(tenantB)).rows).toHaveLength(0);
+    const next = await (await start()).json();
+    expect((await poll()).status).toBe(409);
+    await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+      c.query("UPDATE widget_checks SET expires_at=now()-interval '1 minute' WHERE chatbot_id=$1", [
+        bot
+      ])
+    );
+    expect((await observe(next.challenge)).status).toBe(204);
+    expect((await audited(tenantA)).rows).toHaveLength(1);
   });
   async function s3Fixture() {
     const s3 = await startS3TestServer();

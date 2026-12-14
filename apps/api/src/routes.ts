@@ -285,7 +285,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     // tenant-configured origin must be checked here too; a wildcard would make
     // the public runtime callable from arbitrary sites.
     const publicMatch = url.pathname.match(
-      /^\/v1\/public\/chatbots\/([^/]+)(?:\/(?:messages|leads))?$/
+      /^\/v1\/public\/chatbots\/([^/]+)(?:\/(?:messages|leads|startup))?$/
     );
     if (publicMatch) {
       const lookup = await s.database.query<{ allowed_domains: string[] }>(
@@ -363,8 +363,10 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   const publicBot = url.pathname.match(/^\/v1\/public\/chatbots\/([^/]+)$/);
   const publicMessage = url.pathname.match(/^\/v1\/public\/chatbots\/([^/]+)\/messages$/);
   const publicLead = url.pathname.match(/^\/v1\/public\/chatbots\/([^/]+)\/leads$/);
-  if (publicBot || publicMessage || publicLead) {
-    const publicId = (publicBot ?? publicMessage ?? publicLead)![1]!;
+  const publicProof = url.pathname.match(/^\/v1\/public\/chatbots\/([^/]+)\/startup$/);
+  if (publicBot || publicMessage || publicLead || publicProof) {
+    const publicId = (publicBot ?? publicMessage ?? publicLead ?? publicProof)![1]!;
+    if (!uuidPattern.test(publicId)) return json({ error: 'NOT_FOUND' }, 404);
     const record = await s.database.query<{
       id: string;
       tenant_id: string;
@@ -392,6 +394,24 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
       'access-control-allow-credentials': 'false',
       vary: 'Origin'
     };
+    if (r.method === 'POST' && publicProof) {
+      if (await limited('widget-observation:' + publicId, 20))
+        return json({ error: 'RATE_LIMITED' }, 429, publicCors);
+      const input = z.strictObject({ challenge: z.uuid() }).safeParse(body);
+      if (!input.success) return json({ error: 'INVALID_INPUT' }, 400, publicCors);
+      await s.database.withTransaction(async (c) => {
+        await c.query("SELECT set_config('app.tenant_id',$1,true)", [bot.tenant_id]);
+        await c.query(
+          `WITH used AS(
+ UPDATE widget_checks SET observed_at=clock_timestamp() WHERE tenant_id=app_tenant_id() AND chatbot_id=$1 AND public_id=$2 AND origin=$3 AND digest=$4 AND observed_at IS NULL AND expires_at>clock_timestamp()
+ AND EXISTS(SELECT 1 FROM public_chatbot_lookup($2) WHERE id=$1 AND tenant_id=app_tenant_id() AND allowed_domains ? $3)
+ RETURNING tenant_id,chatbot_id)
+ INSERT INTO audit_logs(tenant_id,action,target_type,target_id) SELECT tenant_id,'widget.observed','chatbot',chatbot_id FROM used`,
+          [bot.id, publicId, origin, hashToken(input.data.challenge)]
+        );
+      });
+      return new Response(null, { status: 204, headers: publicCors });
+    }
     if (r.method === 'GET' && publicBot)
       return json(
         {
@@ -552,6 +572,54 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   }
   const token = cookieValue(r.headers.get('cookie') ?? undefined);
   const principal = token ? await s.auth.principal(token) : null;
+  const proof = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/website\/(challenge|observation)$/);
+  if (proof) {
+    const tenantId = proof[1]!;
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    const start = proof[2] === 'challenge';
+    if (
+      !(await s.limiter.allow(
+        'widget-check:' + proof[2] + ':' + tenantId + ':' + principal.userId,
+        start ? 10 : 60
+      ))
+    )
+      return json({ error: 'RATE_LIMITED' }, 429);
+    const input = z
+      .strictObject({
+        chatbotId: z.uuid(),
+        origin: z.string().max(512).startsWith('https://').refine(validWidgetOrigin),
+        challenge: z.uuid().optional()
+      })
+      .safeParse(body);
+    if (!input.success || start === !!input.data.challenge)
+      return json({ error: 'INVALID_INPUT' }, 400);
+    const { chatbotId, origin } = input.data;
+    const challenge = input.data.challenge ?? crypto.randomUUID();
+    const result = await s.database.withTenantScope({ tenantId, userId: principal.userId }, (c) =>
+      c.query(
+        start
+          ? `INSERT INTO widget_checks(tenant_id,chatbot_id,owner_id,public_id,origin,digest,expires_at)
+ SELECT app_tenant_id(),id,app_user_id(),public_id,$2,$3,clock_timestamp()+interval '5 minutes'
+ FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1 AND allowed_domains ? $2 AND is_active AND archived_at IS NULL
+ ON CONFLICT(tenant_id,chatbot_id) DO UPDATE SET owner_id=excluded.owner_id,public_id=excluded.public_id,origin=excluded.origin,digest=excluded.digest,expires_at=excluded.expires_at,observed_at=NULL RETURNING expires_at`
+          : `SELECT w.observed_at FROM widget_checks w JOIN chatbots b ON b.tenant_id=w.tenant_id AND b.id=w.chatbot_id AND b.public_id=w.public_id
+ WHERE w.tenant_id=app_tenant_id() AND w.owner_id=app_user_id() AND w.chatbot_id=$1 AND w.origin=$2 AND w.digest=$3 AND w.expires_at>clock_timestamp() AND b.is_active AND b.archived_at IS NULL AND b.allowed_domains ? $2`,
+        [chatbotId, origin, hashToken(challenge)]
+      )
+    );
+    if (!result.rows.length) return json({ error: 'CHECK_UNAVAILABLE' }, 409);
+    return json(
+      start
+        ? { challenge, expiresAt: result.rows[0]!.expires_at }
+        : { observedAt: result.rows[0]!.observed_at },
+      200,
+      { 'cache-control': 'private, no-store' }
+    );
+  }
   const site = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/website\/(preview|verify)$/);
   if (site) {
     const tenantId = site[1]!;

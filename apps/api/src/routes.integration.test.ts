@@ -3412,7 +3412,8 @@ live('HTTP security integration', () => {
     for (const [path, method] of [
       ['', 'GET'],
       ['/messages', 'POST'],
-      ['/leads', 'POST']
+      ['/leads', 'POST'],
+      ['/startup', 'POST']
     ] as const)
       expect((await call(path, method)).status).toBe(404);
     expect((await call('/messages', 'OPTIONS')).status).toBe(403);
@@ -3426,7 +3427,7 @@ live('HTTP security integration', () => {
     expect(allowed.status).toBe(200);
     expect(allowed.headers.get('access-control-allow-origin')).toBe('https://customer.example');
     expect((await allowed.json()).publicId).toBe(publicId);
-    for (const path of ['messages', 'leads']) {
+    for (const path of ['messages', 'leads', 'startup']) {
       const preflight = await handler(
         request(`/v1/public/chatbots/${publicId}/${path}`, {
           method: 'OPTIONS',

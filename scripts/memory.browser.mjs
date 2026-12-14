@@ -45,7 +45,7 @@ const chrome = spawn(
     '--no-first-run',
     '--no-proxy-server',
     '--ignore-certificate-errors',
-    '--host-resolver-rules=MAP console.rag.test 127.0.0.1,MAP api.rag.test 127.0.0.1',
+    '--host-resolver-rules=MAP console.rag.test 127.0.0.1,MAP api.rag.test 127.0.0.1,MAP site.rag.test 127.0.0.1',
     '--remote-debugging-port=0',
     '--user-data-dir=' + profile,
     'about:blank'
@@ -1384,7 +1384,11 @@ try {
       "Array.from(document.querySelectorAll('.table button')).find(b=>b.textContent.trim()==='Widget settings'&&b.closest('section').querySelector('a[href*=playground]')).click()"
     );
     await hasText('Save allowed domains');
-    await fill('.widget-settings textarea', 'https://docs.example.com\n' + app.origin);
+    const site = 'https://site.rag.test:' + Number(process.env.SMOKE_SITE_PORT);
+    await fill(
+      '.widget-settings textarea',
+      'https://docs.example.com\n' + site + '\n' + app.origin
+    );
     await clickControl('Save allowed domains');
     await hasText('Allowed domains saved.');
     const widgetBot = await evaluate(
@@ -1401,6 +1405,14 @@ try {
         width === 390,
         '#widget-check'
       );
+    await fill('#widget-runtime input', site + '/' + widgetBot);
+    await clickControl('Start browser check');
+    await hasText('Open your site within five minutes');
+    await clickControl('Refresh startup status');
+    await hasText('No report yet');
+    const probeUrl = await evaluate("document.querySelector('#widget-runtime a').href");
+    assert.equal(new URL(probeUrl).origin, site);
+    const probe = await send('Target.createTarget', { url: probeUrl, background: true });
     await evaluate(
       "(()=>{const t=document.createElement('template');t.innerHTML=document.querySelector('.embed-snippet').innerText;const s=document.createElement('script');for(const a of t.content.firstChild.attributes)s.setAttribute(a.name,a.value);document.body.append(s)})()"
     );
@@ -1410,6 +1422,23 @@ try {
       () => evaluate(shadow + ".querySelector('#log')?.childElementCount>0"),
       'Widget greeting was not loaded'
     );
+    await sleep(700);
+    await until(async () => {
+      await clickControl('Refresh startup status');
+      await sleep(450);
+      return evaluate(
+        "document.querySelector('#widget-runtime').innerText.includes('Widget startup reported')"
+      );
+    }, 'No startup observation');
+    await send('Target.closeTarget', { targetId: probe.targetId });
+    for (const width of [1440, 768, 390])
+      await screenshot(
+        width,
+        width === 390 ? 844 : 1024,
+        'startup-' + width + '.png',
+        width === 390,
+        '#widget-runtime'
+      );
     await evaluate(shadow + ".querySelector('#toggle').click()");
     await screenshot(390, 844, 'widget-live-390.png', true);
     await evaluate(shadow + ".querySelector('#toggle').click()");
@@ -1664,6 +1693,9 @@ try {
         'memory-list-1440.png',
         'memory-list-768.png',
         'memory-list-390.png',
+        'startup-390.png',
+        'startup-768.png',
+        'startup-1440.png',
         'signal-390.png',
         'signal-768.png',
         'signal-1440.png',

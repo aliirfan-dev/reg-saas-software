@@ -10,6 +10,7 @@ const visible = [
   'document.indexed',
   'widget.snippet_found',
   'widget.snippet_missing',
+  'widget.observed',
   'document.failed',
   'run.awaiting_approval',
   'run.completed',

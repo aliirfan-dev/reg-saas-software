@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-NAMES = ("console.rag.test", "api.rag.test")
+NAMES = ("console.rag.test", "api.rag.test", "site.rag.test")
 
 
 def certificate(directory):
@@ -56,7 +56,7 @@ def port():
         return sock.getsockname()[1]
 
 
-def proxy(stack, ctx, target):
+def proxy(stack, ctx, target, site=None):
     class Relay(http.server.BaseHTTPRequestHandler):
         def setup(self):
             # Chrome may preconnect without sending a handshake. Keep that wait
@@ -69,6 +69,17 @@ def proxy(stack, ctx, target):
             pass
 
         def forward(self):
+            if site:
+                if self.command != "GET" or not re.fullmatch("/[a-f0-9-]{36}", self.path):
+                    return self.send_error(404)
+                console, api = site
+                page = f'<!doctype html><body>Disposable customer page<script src="{console}/widget.js" data-bot="{self.path[1:]}" data-api="{api}"></script></body>'.encode()
+                self.send_response(200)
+                self.send_header("Content-Type","text/html")
+                self.send_header("Content-Length",str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+                return
             headers = {k: v for k, v in self.headers.items() if k.lower() not in
                        ("connection", "x-forwarded-for", "forwarded", "transfer-encoding")}
             upstream = http.client.HTTPConnection("127.0.0.1", target, timeout=15)
@@ -112,7 +123,7 @@ def proxy(stack, ctx, target):
             finally:
                 upstream.close()
 
-        do_GET = do_POST = do_PATCH = do_DELETE = forward
+        do_OPTIONS = do_GET = do_POST = do_PATCH = do_DELETE = forward
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
@@ -166,7 +177,7 @@ def main():
             historical = directory / "historical"
             historical.mkdir()
             baseline = int(os.environ.get("SMOKE_BASELINE","39"))
-            if baseline not in (39,43,44,45,46,47,48,49,50,51,52,53,54,55):
+            if baseline not in (39,43,44,45,46,47,48,49,50,51,52,53,54,55,56):
                 raise RuntimeError("Unsupported smoke baseline")
             for path in Path("packages/database/migrations").glob("*.sql"):
                 if int(path.name.split("_")[0]) <= baseline:
@@ -284,11 +295,12 @@ def main():
             status,html,_=request(path,cookies=cookies)
             assert status==200 and title in html,path
         subprocess.run(["node", "scripts/mcp.browser.mjs"], env={**safe, **base, "NODE_EXTRA_CA_CERTS": str(pem), "MCP_BROWSER_SMOKE": "1"}, check=True)
+        siteport = proxy(stack,ctx,None,(console,api))
         screenshot_dir = Path(os.environ.get("MEMORY_ACCEPTANCE_SCREENSHOTS",
                            str(Path.home() / "Documents" / "Codex" / ("memory-acceptance-" + release[:12]))))
         subprocess.run(["node", "--import", "tsx", "scripts/memory.browser.mjs"], env={**safe, **base, **settlement,
                        "NODE_EXTRA_CA_CERTS": str(pem), "MEMORY_BROWSER_SMOKE": "1",
-                       "MEMORY_SMOKE_DATABASE_URL": runtime_database,
+                       "MEMORY_SMOKE_DATABASE_URL": runtime_database, "SMOKE_SITE_PORT": str(siteport),
                        "MEMORY_ACCEPTANCE_SCREENSHOTS": str(screenshot_dir)}, check=True)
         print("PASS production Next startup, TLS hostname verification, static JS, protected redirect, API auth, hostile origin rejection, registration, authenticated webhook, workflow demo and MCP browser screens.")
 

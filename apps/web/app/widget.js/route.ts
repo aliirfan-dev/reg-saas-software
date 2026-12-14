@@ -13,7 +13,12 @@ export function GET() {
  function line(text){const p=document.createElement('p');p.textContent=text;log.append(p);log.scrollTop=log.scrollHeight}
  toggle.onclick=()=>open(panel.hidden);
  view.addEventListener('keydown',event=>{if(event.key==='Escape'&&!panel.hidden)open(false)});
- fetch(endpoint).then(async r=>{if(!r.ok)throw Error();const c=await r.json();if(c.welcomeMessage&&!log.childElementCount)line(c.welcomeMessage)}).catch(()=>{if(!log.childElementCount)status.textContent='Unable to load the greeting.'});
+ const challenge=location.hash.match(/^#rag-check=([a-f0-9-]{36})$/i)?.[1];
+ fetch(endpoint).then(async r=>{if(!r.ok)throw Error();const c=await r.json();if(c.welcomeMessage&&!log.childElementCount)line(c.welcomeMessage);
+ if(challenge&&c.publicId===bot&&root.isConnected){
+ void fetch(endpoint+'/startup',{method:'POST',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',headers:{'content-type':'application/json'},body:JSON.stringify({challenge})}).catch(()=>{});
+ }
+ }).catch(()=>{if(!log.childElementCount)status.textContent='Unable to load the greeting.'});
  form.onsubmit=async e=>{
  e.preventDefault();const question=input.value.trim();if(!question||send.disabled)return;
  send.disabled=true;input.readOnly=true;status.textContent='Waiting for an answer…';
