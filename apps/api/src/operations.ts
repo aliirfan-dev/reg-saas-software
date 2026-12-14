@@ -19,7 +19,8 @@ const settings = z
     WORKER_HEARTBEAT_MS: limit(5000),
     WORKER_STALE_MS: limit(20000),
     QUEUE_WAIT_ALERT_MS: limit(120000),
-    DOCUMENT_STALE_MS: limit(900000)
+    DOCUMENT_STALE_MS: limit(900000),
+    WEBHOOK_OVERDUE_MS: limit(300000)
   })
   .refine(
     (v) => v.WORKER_STALE_MS >= 2 * v.WORKER_HEARTBEAT_MS,
@@ -186,4 +187,21 @@ export async function providerUsage(db: Database, scope: TenantScope, ops: Opera
       rateLimitAlert: r.rate_limits >= ops.PROVIDER_ALERT_RATE_LIMITS
     }))
   };
+}
+
+export async function webhookMetrics(db: Database, scope: TenantScope, lagMs: number) {
+  return db.withTenantScope(scope, async (c) => {
+    const row = (
+      await c.query(
+        `SELECT
+ count(*) FILTER (WHERE d.state='dead')::int AS dead,
+ count(*) FILTER (WHERE d.state IN ('sending','pending') AND s.enabled AND d.next_at<=now()-$1::int*interval '1 millisecond')::int AS overdue,
+ count(*) FILTER (WHERE d.state IN ('sending','pending') AND NOT s.enabled)::int AS paused
+ FROM webhook_deliveries d JOIN webhook_subscriptions s ON s.tenant_id=d.tenant_id AND s.id=d.subscription_id
+ WHERE d.tenant_id=app_tenant_id() AND d.state IN ('dead','sending','pending')`,
+        [lagMs]
+      )
+    ).rows[0]!;
+    return { ...row, alert: row.dead > 0 || row.overdue > 0, thresholdMs: lagMs };
+  });
 }

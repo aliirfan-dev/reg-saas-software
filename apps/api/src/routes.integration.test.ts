@@ -4,6 +4,8 @@ import { hashPassword, hashToken, encryptCredential } from '@rag/security';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { ProviderRegistry } from '@rag/rag';
+import { verifyDelivery } from '../../../packages/webhook-receiver/verify-delivery.js';
+import { webhookMetrics } from './operations.js';
 import { consumeEvent, deliverOne } from './event-delivery.js';
 import { workflows } from './workflows.js';
 import { tickTenant } from './workflow-runtime.js';
@@ -788,10 +790,28 @@ live('HTTP security integration', () => {
       ).rows
     ).toHaveLength(0);
     await call('disable', { id });
+    await sql(
+      "UPDATE webhook_deliveries SET next_at=now()-interval '10 minutes' WHERE tenant_id=app_tenant_id()"
+    );
+    const metrics = () => webhookMetrics(db, scope, 300000);
+    expect(await metrics()).toEqual({
+      dead: 0,
+      overdue: 0,
+      paused: 1,
+      alert: false,
+      thresholdMs: 300000
+    });
+    expect(await webhookMetrics(db, { tenantId: tenant, userId: owner }, 300000)).toMatchObject({
+      dead: 0,
+      overdue: 0,
+      paused: 0,
+      alert: false
+    });
     const fail = vi.fn(async () => 503);
     await deliverOne(db, workspace, fail);
     expect(fail).not.toHaveBeenCalled();
     await call('enable', { id });
+    expect(await metrics()).toMatchObject({ paused: 0, overdue: 1, alert: true });
     await Promise.all([deliverOne(db, workspace, fail), deliverOne(db, workspace, fail)]);
     expect(fail).toHaveBeenCalledTimes(1);
     expect((await list()).deliveries[0]).toMatchObject({ state: 'pending', last_status: 503 });
@@ -800,6 +820,7 @@ live('HTTP security integration', () => {
     );
     await deliverOne(db, workspace, fail);
     expect((await list()).deliveries[0].state).toBe('dead');
+    expect(await metrics()).toMatchObject({ dead: 1, overdue: 0, alert: true });
     const next = (await (await call('rotate', { id })).json()).signingKey;
     expect((await call('replay', { id: delivery })).status).toBe(200);
     let raw = '',
@@ -810,6 +831,14 @@ live('HTTP security integration', () => {
       return 204;
     });
     expect((await list()).deliveries[0].state).toBe('delivered');
+    expect(await metrics()).toMatchObject({ dead: 0, overdue: 0, alert: false });
+    expect(
+      verifyDelivery(
+        { subscription: id, tenantId: workspace, key: next, version: 2, action: 'support.opened' },
+        h,
+        raw
+      ).deliveryId
+    ).toBe(delivery);
     const apply = vi.fn(async () => {});
     const consume = (key = next, text = raw, now = Date.now(), tenantScope = scope, fn = apply) =>
       db.withTenantScope(tenantScope, (c) => consumeEvent(c, id, key, 2, h, text, fn, now));

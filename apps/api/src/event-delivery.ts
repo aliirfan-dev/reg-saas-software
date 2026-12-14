@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { Resolver } from 'node:dns/promises';
 import { request } from 'node:https';
 import { decryptCredential, encryptCredential } from '@rag/security';
@@ -6,61 +6,7 @@ import type { Database, ScopedClient } from '@rag/database';
 import { queueQuotaEvents } from './customer-health.js';
 import { z } from 'zod';
 import { routableIPv4, websiteUrl } from './demo-website.js';
-const eventType = z.enum([
-  'support.opened',
-  'support.replied',
-  'support.in_progress',
-  'support.waiting_for_customer',
-  'support.escalated',
-  'support.resolved',
-  'support.closed',
-  'support.triaged',
-  'support.feedback',
-  'demo.created',
-  'demo.renew',
-  'demo.revoke',
-  'demo.purge',
-  'demo.converted',
-  'demo.accepted',
-  'workflow.saved',
-  'workflow.submitted',
-  'workflow.approve',
-  'workflow.cancel',
-  'workflow.archived',
-  'workflow.active',
-  'workflow.paused',
-  'workflow.restore',
-  'invoice.created',
-  'invoice.zero_balance_settled',
-  'invoice.credited',
-  'payment.recorded',
-  'payment.unconfirmed',
-  'subscription.assigned',
-  'subscription.settled',
-  'subscription.renewed',
-  'subscription.cancel-now',
-  'subscription.cancel-at-end',
-  'subscription.suspend',
-  'subscription.resume',
-  'subscription.enable-renewal-invoicing',
-  'subscription.disable-renewal-invoicing',
-  'customer.profile_updated',
-  'support_agent.revoked',
-  'lead.follow_up_due',
-  'document.indexed',
-  'document.failed',
-  'run.awaiting_approval',
-  'run.completed',
-  'run.failed',
-  'usage.rate_limited',
-  'usage.unconfirmed',
-  'quota.chatbots_reached',
-  'quota.documents_reached',
-  'quota.storage_reached',
-  'quota.requests_reached',
-  'quota.tokens_reached',
-  'run.signal'
-]);
+import { eventType, verifyDelivery } from '../../../packages/webhook-receiver/verify-delivery.js';
 const uuid = z.uuid();
 const json = (v: unknown, status = 200) =>
   Response.json(v, { status, headers: { 'cache-control': 'no-store' } });
@@ -153,34 +99,12 @@ export async function consumeEvent(
   apply: (event: unknown) => Promise<void>,
   now = Date.now()
 ) {
-  const id = h.get('x-rag-delivery') ?? '',
-    ts = h.get('x-rag-time') ?? '',
-    sig = h.get('x-rag-signature') ?? '';
-  if (
-    Buffer.byteLength(raw) > 8192 ||
-    !uuid.safeParse(id).success ||
-    h.get('x-rag-subscription') !== subscription ||
-    (h.has('x-rag-schema') && h.get('x-rag-schema') !== '1') ||
-    h.get('x-rag-version') !== String(version) ||
-    !/^\d{10}$/.test(ts) ||
-    Math.abs(Math.floor(now / 1000) - Number(ts)) > 300 ||
-    !/^[a-f0-9]{64}$/.test(sig) ||
-    !timingSafeEqual(
-      Buffer.from(sig, 'hex'),
-      Buffer.from(signEvent(key, subscription, id, String(version), ts, raw), 'hex')
-    )
-  )
-    throw new Error('INVALID_EVENT_SIGNATURE');
-  const event = z
-    .strictObject({
-      eventId: uuid,
-      tenantId: uuid,
-      action: eventType,
-      targetId: uuid.nullable(),
-      occurredAt: z.string().datetime({ offset: true })
-    })
-    .parse(JSON.parse(raw));
-  const digest = createHash('sha256').update(raw).digest('hex');
+  const { tenant } = (await c.query('SELECT app_tenant_id() AS tenant')).rows[0]!;
+  const {
+    event,
+    deliveryId: id,
+    digest
+  } = verifyDelivery({ subscription, key, version, tenantId: tenant }, h, raw, now);
   const inserted = await c.query(
     'INSERT INTO webhook_receipts(tenant_id,subscription_id,delivery_id,digest) SELECT app_tenant_id(),$1,$2,$3 WHERE app_tenant_id()=$4::uuid ON CONFLICT DO NOTHING RETURNING delivery_id',
     [subscription, id, digest, event.tenantId]

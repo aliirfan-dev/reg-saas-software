@@ -77,3 +77,25 @@ Apply 053 before enabling subscriptions. Document IDs identify processing attemp
 ### CRM follow-ups
 
 Apply 052 before starting updated schedulers. Run workflows:tick to claim up to 100 due leads per active or trial tenant per tick. Run events:tick separately for delivery. Each UTC date assignment emits one audit event even without subscribers. Subscribe before the due tick. The target ID identifies the lead. No notes or contact details leave the workspace. A new date rearms scheduling. Closing or clearing the date invalidates the prior event. The dispatcher checks before each attempt and marks stale deliveries cancelled. A request already dispatched cannot be recalled. Consumers must deduplicate and reconfirm current permission before contacting anyone. Drain old senders before enabling subscriptions.
+
+### Standalone Node receiver
+
+Copy both TypeScript source files `verify-delivery.ts` and `inbox.ts` from `packages/webhook-receiver` into a Node 24 ESM project with Zod 4. Compile with NodeNext. No platform database, platform API token, or credential encryption key is needed. The optional example inbox uses Node 24's experimental built-in SQLite API. Place its persistent file on private local storage outside your web root. Use one consumer per inbox. For multiple consumers replace the inbox with a transactional store using `acceptDelivery` and atomic receipt plus work insertion.
+
+```ts
+import { DatabaseSync } from 'node:sqlite';
+import { createInbox } from './inbox.js';
+
+// Provision these values outside the request using the owner-approved subscription.
+const inbox = createInbox(new DatabaseSync(privatePath), {
+  tenantId,
+  subscription,
+  key,
+  version,
+  action: 'run.signal'
+});
+```
+
+At your HTTPS edge accept POST only. Reject duplicate signature headers, compressed bodies, invalid UTF-8 and bodies larger than 8192 bytes before buffering. Pass the unmodified UTF-8 body and Fetch Headers to `await inbox.receive(headers, raw)`. Return 2xx only for applied or duplicate. Map invalid signatures, bodies and conflicts to a generic 400. Return 503 for storage failures. Do not log headers or payloads. Rotate the configured version and key together.
+
+Call `inbox.next()` for the oldest pending item. Apply only authorized local work, using the event ID as an idempotency key. Call `inbox.acknowledge(item.deliveryId)` only after success. A crash between work and acknowledgement can repeat the work. Receipts remain for deduplication. Keep the same subscription and tenant binding across key rotation. Monitor storage growth and protect backups. This helper does not open a network listener or grant permission to query the originating workspace.

@@ -2,6 +2,7 @@ import { assertRuntimeRole } from './release-check.js';
 import { createMailAdapter } from './mail.js';
 import { apiServer } from './http-server.js';
 import {
+  webhookMetrics,
   providerUsage,
   documentMetrics,
   loadOperations,
@@ -57,12 +58,13 @@ export async function startApi(
     providers,
     monitor: async (scope: { tenantId: string; userId: string }) => {
       if (!documentQueue) return null;
-      const [queue, documents, providers] = await Promise.all([
+      const [queue, documents, providers, webhooks] = await Promise.all([
         documentQueue.metrics(ops.QUEUE_WAIT_ALERT_MS),
         documentMetrics(database, scope, ops.DOCUMENT_STALE_MS),
-        providerUsage(database, scope, ops)
+        providerUsage(database, scope, ops),
+        webhookMetrics(database, scope, ops.WEBHOOK_OVERDUE_MS)
       ]);
-      return { queue, documents, providers };
+      return { queue, documents, providers, webhooks };
     },
     rag: new RagService(database, providers)
   };
