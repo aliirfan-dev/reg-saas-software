@@ -1,4 +1,5 @@
 'use client';
+import WebsiteImport from './website-import';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 
 import { useMemo, useRef, useState } from 'react';
@@ -15,11 +16,13 @@ type Doc = {
 type Bot = { id: string; name: string };
 type Source = { id: string; name: string; chatbot_id: string | null; document_count: string };
 export default function KnowledgeManager({
+  canImport,
   tenantId,
   documents: initial,
   bots,
   sources: initialSources
 }: {
+  canImport: boolean;
   tenantId: string;
   documents: Doc[];
   bots: Bot[];
@@ -203,6 +206,7 @@ export default function KnowledgeManager({
           <button>Create source</button>
         </form>
       </div>
+      {canImport && <WebsiteImport tenantId={tenantId} bots={bots} refresh={refresh} />}
       {message && (
         <p className="notice" role="status">
           {message}

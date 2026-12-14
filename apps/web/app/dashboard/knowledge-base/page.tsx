@@ -13,10 +13,8 @@ export default async function KnowledgeBasePage({
   const me = await fetch(`${api}/v1/me`, { headers: { cookie }, cache: 'no-store' });
   if (me.status === 401) redirect('/login');
   if (!me.ok) return <main className="state">Unable to load your workspace.</main>;
-  const tenantId = selectedWorkspace(
-    (await me.json()).memberships,
-    (await searchParams).tenant
-  )?.tenantId;
+  const membership = selectedWorkspace((await me.json()).memberships, (await searchParams).tenant);
+  const tenantId = membership?.tenantId;
   if (!tenantId) return <main className="state">No tenant workspace is assigned.</main>;
   const headers = { cookie };
   const [docs, bots, sources] = await Promise.all([
@@ -35,6 +33,7 @@ export default async function KnowledgeBasePage({
         icon="knowledge-base"
       />
       <KnowledgeManager
+        canImport={membership.role === 'client_owner'}
         key={tenantId}
         tenantId={tenantId}
         documents={(await docs.json()) as never[]}

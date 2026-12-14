@@ -1,3 +1,5 @@
+import { previewSite, hasWidget } from './website-content.js';
+import { websiteUrl, fetchPublicPage } from './demo-website.js';
 import { listLeads, editLead, saveScoring } from './lead-management.js';
 import { z } from 'zod';
 import { eventSettings } from './event-delivery.js';
@@ -85,6 +87,7 @@ function validWidgetOrigin(value: string) {
   }
 }
 type Services = {
+  readPublicPage?: typeof fetchPublicPage;
   mobile?: MobileDelivery;
   checkout?: HostedGateway;
   auth: AuthenticationService;
@@ -549,6 +552,75 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
   }
   const token = cookieValue(r.headers.get('cookie') ?? undefined);
   const principal = token ? await s.auth.principal(token) : null;
+  const site = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/website\/(preview|verify)$/);
+  if (site) {
+    const tenantId = site[1]!;
+    if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);
+    if (principal.memberships.get(tenantId) !== 'client_owner')
+      return json({ error: 'FORBIDDEN' }, 403);
+    if (r.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    if (!csrf(r)) return json({ error: 'CSRF_INVALID' }, 403);
+    if (!(await s.limiter.allow('website:' + tenantId, 20)))
+      return json({ error: 'RATE_LIMITED' }, 429);
+    const verify = site[2] === 'verify';
+    const parsed = z
+      .strictObject({
+        url: z.string().max(1024),
+        authorized: z.literal(true),
+        chatbotId: z.uuid().optional()
+      })
+      .safeParse(body);
+    if (!parsed.success || verify !== !!parsed.data.chatbotId)
+      return json({ error: 'INVALID_INPUT' }, 400);
+    let page: URL;
+    try {
+      page = websiteUrl(parsed.data.url);
+    } catch {
+      return json({ error: 'INVALID_WEBSITE' }, 400);
+    }
+    const read = s.readPublicPage ?? fetchPublicPage;
+    const headers = { 'cache-control': 'private, no-store' };
+    if (!verify) {
+      try {
+        return json(await previewSite(page.href, r.signal, read), 200, headers);
+      } catch {
+        return json({ error: 'PAGE_UNAVAILABLE' }, 422);
+      }
+    }
+    const scope = { tenantId, userId: principal.userId };
+    const bot = (
+      await s.database.withTenantScope(scope, (c) =>
+        c.query(
+          'SELECT public_id FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1 AND is_active AND archived_at IS NULL AND allowed_domains ? $2',
+          [parsed.data.chatbotId, page.origin]
+        )
+      )
+    ).rows[0];
+    if (!bot) return json({ error: 'WIDGET_ORIGIN_UNAVAILABLE' }, 409);
+    if (!s.config?.APP_BASE_URL || !s.config.API_BASE_URL)
+      return json({ error: 'UNCONFIGURED' }, 503);
+    let found = false;
+    try {
+      const html = (await read(page.href, undefined, undefined, r.signal)).html;
+      if (!html) throw Error();
+      found = hasWidget(html, s.config.APP_BASE_URL, s.config.API_BASE_URL, bot.public_id);
+    } catch {
+      return json({ error: 'PAGE_UNAVAILABLE' }, 422);
+    }
+    const check = await s.database.withTenantScope(scope, (c) =>
+      c.query(
+        "INSERT INTO audit_logs(tenant_id,actor_user_id,action,target_type,target_id) SELECT app_tenant_id(),app_user_id(),$3,'chatbot',id FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1 AND is_active AND archived_at IS NULL AND allowed_domains ? $2 AND public_id=$4 RETURNING created_at",
+        [
+          parsed.data.chatbotId,
+          page.origin,
+          found ? 'widget.snippet_found' : 'widget.snippet_missing',
+          bot.public_id
+        ]
+      )
+    );
+    if (!check.rows[0]) return json({ error: 'WIDGET_ORIGIN_UNAVAILABLE' }, 409);
+    return json({ found, checkedAt: check.rows[0].created_at }, 200, headers);
+  }
   const checkout = url.pathname.match(/^\/v1\/tenants\/([^/]+)\/billing\/checkout$/);
   if (checkout) {
     const tenantId = checkout[1]!;

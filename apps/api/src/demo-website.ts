@@ -10,7 +10,8 @@ export function websiteUrl(input: string) {
     u.port ||
     u.username ||
     u.password ||
-    u.search ||
+    u.href.includes('?') ||
+    u.href.includes('#') ||
     u.hash ||
     u.href.length > 1024 ||
     !/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/i.test(u.hostname) ||
@@ -37,8 +38,9 @@ export function routableIPv4(address: string) {
   );
 }
 const maxBytes = 256 * 1024;
-export function readWebsiteResponse(res: IncomingMessage) {
-  return new Promise<{ title?: string; redirect?: string }>((resolve, reject) => {
+type Page = { html?: string; redirect?: string };
+function readHtml(res: IncomingMessage) {
+  return new Promise<Page>((resolve, reject) => {
     const stop = (reason: string) => {
       reject(new Error(reason));
       res.destroy();
@@ -67,16 +69,27 @@ export function readWebsiteResponse(res: IncomingMessage) {
     });
     res.on('end', () => {
       const html = Buffer.concat(chunks).toString('utf8');
-      const match = /<title(?:\s[^<>]{0,256})?>([^<>]{1,512})<\/title\s*>/i.exec(html);
-      const title = match?.[1]?.replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim().slice(0, 110);
-      if (!title || Array.from(title).some((char) => char.charCodeAt(0) < 32))
-        reject(new Error('TITLE_UNAVAILABLE'));
-      else resolve({ title });
+      resolve({ html });
     });
   });
 }
+function titleOf(html: string) {
+  const title = /<title(?:\s[^<>]{0,256})?>([^<>]{1,512})<\/title\s*>/i
+    .exec(html)?.[1]
+    ?.replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 110);
+  if (!title || Array.from(title).some((char) => char.charCodeAt(0) < 32))
+    throw Error('TITLE_UNAVAILABLE');
+  return title;
+}
+export async function readWebsiteResponse(res: IncomingMessage) {
+  const page = await readHtml(res);
+  return page.html === undefined ? { redirect: page.redirect } : { title: titleOf(page.html) };
+}
 async function readPage(u: URL, address: string, signal: AbortSignal) {
-  return new Promise<{ title?: string; redirect?: string }>((resolve, reject) => {
+  return new Promise<Page>((resolve, reject) => {
     const request = get(
       {
         hostname: address,
@@ -88,19 +101,38 @@ async function readPage(u: URL, address: string, signal: AbortSignal) {
         signal,
         rejectUnauthorized: true
       },
-      (res) => readWebsiteResponse(res).then(resolve, reject)
+      (res) => readHtml(res).then(resolve, reject)
     );
     request.on('error', reject);
   });
 }
+type Lookup = (hostname: string) => Promise<string[]>;
 export async function inspectWebsite(
   input: string,
-  resolveAddresses?: (hostname: string) => Promise<string[]>,
-  read = readPage
+  resolveAddresses?: Lookup,
+  read?: (
+    url: URL,
+    address: string,
+    signal: AbortSignal
+  ) => Promise<{ title?: string; redirect?: string }>
+) {
+  const result = await fetchPublicPage(input, resolveAddresses, read ?? readPage);
+  return { url: result.url, title: result.title ?? titleOf(result.html ?? '') };
+}
+export async function fetchPublicPage(
+  input: string,
+  resolveAddresses?: Lookup,
+  read: (
+    u: URL,
+    address: string,
+    signal: AbortSignal
+  ) => Promise<Page & { title?: string }> = readPage,
+  outer?: AbortSignal
 ) {
   const first = websiteUrl(input);
   const resolver = new Resolver({ timeout: 1500, tries: 1 });
-  const signal = AbortSignal.timeout(6000);
+  const signal = AbortSignal.any([AbortSignal.timeout(6000), ...(outer ? [outer] : [])]);
+  signal.throwIfAborted();
   const cancel = () => resolver.cancel();
   signal.addEventListener('abort', cancel, { once: true });
   try {
@@ -114,7 +146,8 @@ export async function inspectWebsite(
     for (let i = 0; i <= 2; i++) {
       signal.throwIfAborted();
       const page = await read(u, address, signal);
-      if (page.title) return { title: page.title, url: u.href };
+      if (page.title || page.html !== undefined)
+        return { title: page.title, html: page.html, url: u.href };
       if (!page.redirect) break;
       const target = websiteUrl(new URL(page.redirect, u).href);
       if (target.origin !== first.origin) throw new Error('UNSAFE_REDIRECT');

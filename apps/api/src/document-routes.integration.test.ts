@@ -159,6 +159,103 @@ live('document HTTP upload workflow', () => {
     expect(forbidden.status).toBe(403);
   });
 
+  it('imports an owner-reviewed page through the document worker and checks the exact allowed widget', async () => {
+    const auth = new AuthenticationService(db),
+      session = (await auth.login('upload@example.invalid', 'Upload password'))!;
+    const csrf = crypto.randomUUID();
+    const pub = (
+      await db.withTenantScope({ tenantId: tenantA, userId: user }, (c) =>
+        c.query('UPDATE chatbots SET allowed_domains=$1 WHERE id=$2 RETURNING public_id', [
+          JSON.stringify(['https://docs.example.com']),
+          bot
+        ])
+      )
+    ).rows[0]!.public_id;
+    let reads = 0;
+    const app = 'https://console.example.com',
+      api = 'https://api.example.com';
+    const services = {
+      auth,
+      memberships: new MembershipService(db),
+      limiter: new PostgresRateLimiter(db),
+      mail: new DevelopmentMailAdapter(),
+      database: db,
+      config: { APP_BASE_URL: app, API_BASE_URL: api, NODE_ENV: 'test' as const },
+      readPublicPage: async (url: string) => {
+        reads++;
+        return {
+          url,
+          html:
+            '<main>Returns within fourteen days</main><script src="' +
+            app +
+            '/widget.js" data-api="' +
+            api +
+            '" data-bot="' +
+            pub +
+            '"></script>',
+          title: undefined
+        };
+      }
+    };
+    const url = 'https://docs.example.com/start';
+    const post = (path: string, data: object, tenant = tenantA, token: string = csrf) =>
+      handleApiRequest(
+        new Request(api + '/v1/tenants/' + tenant + '/website/' + path, {
+          method: 'POST',
+          headers: {
+            cookie: 'session=' + session.token + '; csrf=' + csrf,
+            'x-csrf-token': token,
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify(data)
+        }),
+        services
+      );
+    const valid = { url, authorized: true };
+    expect((await post('preview', valid, tenantB)).status).toBe(403);
+    expect((await post('preview', valid, tenantA, 'invalid')).status).toBe(403);
+    expect((await post('preview', { url })).status).toBe(400);
+    expect((await post('preview', { ...valid, url: 'https://127.0.0.1' })).status).toBe(400);
+    expect(
+      (await post('verify', { ...valid, chatbotId: bot, url: 'https://other.example.com' })).status
+    ).toBe(409);
+    expect(reads).toBe(0);
+    const preview = await post('preview', valid);
+    expect(preview.headers.get('cache-control')).toContain('no-store');
+    const data = await preview.json();
+    expect(data.text).toBe('Returns within fourteen days');
+    const form = new FormData();
+    form.set(
+      'file',
+      new File(['Source: ' + url + '\n\n' + data.text], data.filename, { type: 'text/plain' })
+    );
+    form.set('chatbotId', bot);
+    const upload = await handler(
+      new Request(api + '/v1/tenants/' + tenantA + '/documents', {
+        method: 'POST',
+        headers: { cookie: 'session=' + session.token + '; csrf=' + csrf, 'x-csrf-token': csrf },
+        body: form
+      })
+    );
+    expect(upload.status).toBe(202);
+    const { id } = await upload.json();
+    expect(
+      (await new DocumentWorker(db, storage, new Resolver()).process(tenantA, user, id)).status
+    ).toBe('indexed');
+    const inspect = (tenantId: string) =>
+      db.withTenantScope({ tenantId, userId: user }, (c) =>
+        c.query(
+          'SELECT dc.content FROM document_chunks dc JOIN embeddings e ON dc.id=e.chunk_id WHERE dc.document_id=$1',
+          [id]
+        )
+      );
+    expect((await inspect(tenantA)).rows[0]?.content).toContain('Returns within fourteen days');
+    expect((await inspect(tenantB)).rows).toEqual([]);
+    expect(await (await post('verify', { ...valid, chatbotId: bot })).json()).toMatchObject({
+      found: true
+    });
+    expect(reads).toBe(2);
+  });
   async function s3Fixture() {
     const s3 = await startS3TestServer();
     const config = loadConfig({

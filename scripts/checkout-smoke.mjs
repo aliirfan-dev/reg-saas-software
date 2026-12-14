@@ -50,5 +50,27 @@ await startApi(
         await client.end();
       }
     }
+  },
+  async (input) => {
+    const target = new URL(input);
+    if (target.origin !== 'https://docs.example.com') throw Error('Unexpected fixture origin');
+    const bot = target.pathname.slice(1);
+    if (!/^[a-f0-9-]{36}$/.test(bot) && !['guide', 'returns'].includes(bot))
+      throw Error('Invalid fixture');
+    return {
+      url: target.href,
+      html:
+        bot === 'guide'
+          ? '<h1>Guide</h1><a href="/returns">Returns</a><script>hidden()</script>'
+          : bot === 'returns'
+            ? '<p>Returns are accepted for fourteen days.</p>'
+            : '<body><script src="' +
+              process.env.APP_BASE_URL +
+              '/widget.js" data-api="' +
+              api.origin +
+              '" data-bot="' +
+              bot +
+              '"></script></body>'
+    };
   }
 );

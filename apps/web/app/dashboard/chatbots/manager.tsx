@@ -1,4 +1,5 @@
 'use client';
+import WidgetCheck from './widget-check';
 import Link from 'next/link';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 
@@ -553,6 +554,14 @@ export default function BotManager({
               <p>Paste this before your site&apos;s closing body tag:</p>
               <code className="embed-snippet">{`<script src="${typeof window === 'undefined' ? '/widget.js' : `${window.location.origin}/widget.js`}" data-bot="${selectedWidget.public_id}" data-api="${publicRuntimeApi}"></script>`}</code>
               <button onClick={copySnippet}>Copy installation snippet</button>
+              {selectedWidget.is_active && selectedWidget.allowed_domains.length > 0 && (
+                <WidgetCheck
+                  key={JSON.stringify([selectedWidget.id, selectedWidget.allowed_domains])}
+                  tenantId={tenantId}
+                  botId={selectedWidget.id}
+                  origins={selectedWidget.allowed_domains}
+                />
+              )}
             </>
           ) : (
             <p className="error" role="alert">

@@ -1322,6 +1322,70 @@ try {
       await pool.end();
     }
   }
+  if (process.env.SMOKE_SETTLEMENT_KEY) {
+    await navigate(app.origin + '/dashboard/knowledge-base?tenant=' + tenantId);
+    await hasText('Import website text');
+    await fill('#website-import input[name=url]', 'https://docs.example.com/guide');
+    await evaluate(
+      "document.querySelectorAll('#website-import input[type=checkbox]').forEach(e=>e.click())"
+    );
+    await clickControl('Preview website');
+    await hasText('2 pages ready for review');
+    assert.equal(
+      await evaluate("document.querySelector('#website-import textarea').value"),
+      'Guide\nReturns'
+    );
+    assert.equal(
+      await evaluate("document.querySelectorAll('#website-import textarea')[1].value"),
+      'Returns are accepted for fourteen days.'
+    );
+    await evaluate("document.querySelectorAll('#website-import article button')[1].click()");
+    await hasText('Queued for indexing.');
+    await hasText('docs.example.com-returns.txt');
+    for (const width of [1440, 768, 390])
+      await screenshot(
+        width,
+        width === 390 ? 844 : 1024,
+        'import-' + width + '.png',
+        width === 390,
+        '#website-import'
+      );
+    await navigate(app.origin + '/dashboard/chatbots?tenant=' + tenantId);
+    await hasText('Widget settings');
+    await evaluate(
+      "Array.from(document.querySelectorAll('.table button')).find(b=>b.textContent.trim()==='Widget settings'&&b.closest('section').querySelector('a[href*=playground]')).click()"
+    );
+    await hasText('Save allowed domains');
+    await fill('.widget-settings textarea', 'https://docs.example.com\n' + app.origin);
+    await clickControl('Save allowed domains');
+    await hasText('Allowed domains saved.');
+    const widgetBot = await evaluate(
+      "document.querySelector('.embed-snippet').innerText.split('data-bot=\\\"')[1].split('\\\"')[0]"
+    );
+    await fill('#widget-check input', 'https://docs.example.com/' + widgetBot);
+    await clickControl('Check installation');
+    await hasText('Matching script found.');
+    for (const width of [1440, 768, 390])
+      await screenshot(
+        width,
+        width === 390 ? 844 : 1024,
+        'installation-' + width + '.png',
+        width === 390,
+        '#widget-check'
+      );
+    await evaluate(
+      "(()=>{const t=document.createElement('template');t.innerHTML=document.querySelector('.embed-snippet').innerText;const s=document.createElement('script');for(const a of t.content.firstChild.attributes)s.setAttribute(a.name,a.value);document.body.append(s)})()"
+    );
+    const shadow =
+      "Array.from(document.body.children).find(n=>n.shadowRoot?.querySelector('#toggle'))?.shadowRoot";
+    await until(
+      () => evaluate(shadow + ".querySelector('#log')?.childElementCount>0"),
+      'Widget greeting was not loaded'
+    );
+    await evaluate(shadow + ".querySelector('#toggle').click()");
+    await screenshot(390, 844, 'widget-live-390.png', true);
+    await evaluate(shadow + ".querySelector('#toggle').click()");
+  }
   // Separate disposable operator, never elevate the customer session.
   const colleague = randomUUID() + '@example.invalid';
   const adminPool = new Pool({ connectionString: databaseUrl.href, max: 1 });

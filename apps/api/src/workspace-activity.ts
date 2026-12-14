@@ -8,6 +8,8 @@ const visible = [
   'workspace.phone_verified',
   'lead.follow_up_due',
   'document.indexed',
+  'widget.snippet_found',
+  'widget.snippet_missing',
   'document.failed',
   'run.awaiting_approval',
   'run.completed',
