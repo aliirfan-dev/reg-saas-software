@@ -1179,7 +1179,8 @@ try {
     'document.failed',
     'run.awaiting_approval',
     'usage.rate_limited',
-    'quota.tokens_reached'
+    'quota.tokens_reached',
+    'run.signal'
   ];
   for (const action of watched) {
     await fill('input[name=endpoint]', 'https://example.com/' + action);
@@ -1323,6 +1324,33 @@ try {
     }
   }
   if (process.env.SMOKE_SETTLEMENT_KEY) {
+    await navigate(app.origin + '/dashboard/workflows?tenant=' + tenantId);
+    await hasText('Workflow steps');
+    await clickControl('Add signed notification');
+    await hasText('Queue a signed run.signal event');
+    await fill('form.stack input[maxlength="100"]', 'Signed handoff fixture');
+    await clickControl('Save paused version');
+    await hasText('Signed handoff fixture');
+    await navigate(app.origin + '/dashboard/workflows?tenant=' + tenantId);
+    await hasText('Signed handoff fixture');
+    await evaluate(
+      "Array.from(document.querySelectorAll('.workflow-summary')).find(row=>row.querySelector('h3')?.textContent==='Signed handoff fixture').querySelectorAll('button').forEach(b=>{if(b.textContent.trim()==='Edit')b.click()})"
+    );
+    await hasText('Queue a signed run.signal event');
+    assert.equal(
+      await evaluate(
+        "Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Add signed notification').disabled"
+      ),
+      true
+    );
+    for (const width of [1440, 768, 390])
+      await screenshot(
+        width,
+        width === 390 ? 844 : 1024,
+        'signal-' + width + '.png',
+        width === 390,
+        '.workflow-node:nth-child(2)'
+      );
     await navigate(app.origin + '/dashboard/knowledge-base?tenant=' + tenantId);
     await hasText('Import website text');
     await fill('#website-import input[name=url]', 'https://docs.example.com/guide');
@@ -1636,6 +1664,9 @@ try {
         'memory-list-1440.png',
         'memory-list-768.png',
         'memory-list-390.png',
+        'signal-390.png',
+        'signal-768.png',
+        'signal-1440.png',
         'workflow-1440.png',
         'evaluation-1440.png',
         'evaluation-768.png',

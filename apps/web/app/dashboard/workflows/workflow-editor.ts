@@ -5,6 +5,7 @@ export type WorkflowStep =
   | { kind: 'agent'; bot: string; context: 'question' | 'previous'; check?: Check }
   | { kind: 'branch'; contains: string; otherwise: number }
   | { kind: 'approval' }
+  | { kind: 'signal' }
   | { kind: 'delay'; seconds: number }
   | { kind: 'finish' };
 

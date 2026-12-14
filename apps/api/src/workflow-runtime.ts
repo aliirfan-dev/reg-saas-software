@@ -127,7 +127,28 @@ export async function tickTenant(db: Database, tenant: string, rag: Pick<RagServ
       step.kind === 'branch' && !r.input.toLowerCase().includes(step.contains.toLowerCase())
         ? step.otherwise
         : r.step + 1;
-    await logStep(c, r, step.kind, { next });
+    if (step.kind === 'signal') {
+      // Reuse the signed v1 outbox. The workflow can neither select a URL nor send text.
+      const queued = await c.query(
+        `INSERT INTO audit_logs(tenant_id,actor_user_id,action,target_type,target_id)
+ VALUES(app_tenant_id(),$1,'run.signal','agent_run',$2) RETURNING id`,
+        [r.actor_id, r.id]
+      );
+      const count = (
+        await c.query(
+          'SELECT count(*)::int AS total FROM webhook_deliveries WHERE tenant_id=app_tenant_id() AND event_id=$1',
+          [queued.rows[0]!.id]
+        )
+      ).rows[0]!.total;
+      await logStep(c, r, step.kind, { queued: count, ...(count ? { next } : {}) });
+      if (!count) {
+        await c.query(
+          "UPDATE agent_runs SET state='failed',error='NO_SIGNAL_SUBSCRIBER' WHERE tenant_id=app_tenant_id() AND id=$1",
+          [r.id]
+        );
+        return null;
+      }
+    } else await logStep(c, r, step.kind, { next });
     await c.query(
       "UPDATE agent_runs SET state=$2,step=$3,next_at=now()+$4::int*interval '1 second',attempt=0 WHERE id=$1 AND tenant_id=app_tenant_id()",
       [

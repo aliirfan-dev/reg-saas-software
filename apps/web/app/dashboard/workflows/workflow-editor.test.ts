@@ -14,6 +14,12 @@ const start: WorkflowStep[] = [
 ];
 
 describe('visual workflow step editing', () => {
+  it('keeps branch destinations stable when placing a notification before finish', () => {
+    const steps = insertWorkflowStep(start, { kind: 'signal' });
+    expect(steps[3]).toEqual({ kind: 'signal' });
+    expect(steps[1]).toMatchObject({ otherwise: 4 });
+    expect(removeWorkflowStep(steps, 3)).toEqual(start);
+  });
   it('inserts before the terminal node and keeps existing branches aimed at that node', () => {
     expect(insertWorkflowStep(start, { kind: 'approval' })).toEqual([
       { kind: 'approval' },

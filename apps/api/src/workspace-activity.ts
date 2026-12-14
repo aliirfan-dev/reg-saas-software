@@ -21,6 +21,7 @@ const visible = [
   'quota.storage_reached',
   'quota.requests_reached',
   'quota.tokens_reached',
+  'run.signal',
   'support.opened',
   'support.replied',
   'support.escalated',

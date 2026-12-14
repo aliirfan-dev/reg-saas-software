@@ -56,6 +56,10 @@ Owners submit authorized public HTTPS pages in Knowledge base. Preview reads HTM
 
 Widget settings checks initial HTML for the exact configured script, bot and API on an active allowed origin. Audit records omit the page URL. Static checks cannot prove runtime success or detect all tag-manager installs. The Chrome smoke fixture provides controlled HTML and loads the actual script separately on a local allowed origin. Document route tests exercise indexing with a fixture provider. Neither test contacts a customer site.
 
+### Workflow notifications
+
+The workflow integration test covers owner approval, cross-workspace rejection, concurrent ticks and one metadata-only delivery per enabled subscription. Missing subscribers fail the step. Delivery uses a test transport. The Chrome check saves and reloads the notification node and checks the duplicate guard. Migrate through 056 and drain all older tick workers before saving signal steps. Older workers can advance past unknown step kinds without dispatch. Pause these workflows and drain or cancel affected runs before rollback. Keep their version history and pending deliveries.
+
 ### Rollout boundaries
 
 Apply 040 and 041 in sequence through the serialized migration runner before exposing the new API. Replace API, event worker and consumer code before enabling new subscriptions. Existing scopes do not expand. Previous v1 deliveries keep their original bodies. Old receiver builds can reject unknown actions. Pause new subscriptions and drain in-flight deliveries before rolling application code back. Keep the expanded constraints and audit history in place. Never delete consent, payment or event records to make a downgrade succeed.

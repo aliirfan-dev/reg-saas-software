@@ -166,7 +166,7 @@ def main():
             historical = directory / "historical"
             historical.mkdir()
             baseline = int(os.environ.get("SMOKE_BASELINE","39"))
-            if baseline not in (39,43,44,45,46,47,48,49,50,51,52,53,54):
+            if baseline not in (39,43,44,45,46,47,48,49,50,51,52,53,54,55):
                 raise RuntimeError("Unsupported smoke baseline")
             for path in Path("packages/database/migrations").glob("*.sql"):
                 if int(path.name.split("_")[0]) <= baseline:

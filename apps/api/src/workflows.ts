@@ -14,6 +14,7 @@ const rules = z.discriminatedUnion('kind', [
     otherwise: z.number().int().positive()
   }),
   z.strictObject({ kind: z.literal('approval') }),
+  z.strictObject({ kind: z.literal('signal') }),
   z.strictObject({ kind: z.literal('delay'), seconds: z.number().int().min(1).max(3600) }),
   z.strictObject({ kind: z.literal('finish') })
 ]);
@@ -30,6 +31,7 @@ const definition = z
   .superRefine((v, c) => {
     if (
       v.steps.at(-1)?.kind !== 'finish' ||
+      v.steps.filter((step) => step.kind === 'signal').length > 1 ||
       v.steps.some(
         (s, i) =>
           s.kind === 'agent' &&

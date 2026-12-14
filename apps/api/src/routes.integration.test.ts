@@ -559,6 +559,112 @@ live('HTTP security integration', () => {
     expect(await last?.json()).toEqual({ error: 'RATE_LIMITED' });
   });
 
+  it('queues only approved run identifiers once and fails closed without subscribers', async () => {
+    const auth = new AuthenticationService(db);
+    const session = (await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Hook owner'
+    ))!;
+    const p = (await auth.principal(session.token))!,
+      workspace = [...p.memberships.keys()][0]!,
+      scope = { tenantId: workspace, userId: p.userId };
+    const call = (op = '', body?: unknown, id = workspace) =>
+      handler(
+        request('/v1/tenants/' + id + '/webhooks' + (op ? '/' + op : ''), {
+          method: op ? 'POST' : 'GET',
+          headers: {
+            cookie: 'session=' + session.token + '; csrf=hook',
+            'x-csrf-token': 'hook',
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify(body)
+        })
+      );
+
+    const flow = (op: string, body: unknown) => workflows(db, scope, op, body);
+    const signal = { kind: 'signal' },
+      finish = { kind: 'finish' };
+    const config = {
+      expected: 0,
+      name: 'Signed notification',
+      trigger: 'manual',
+      steps: [{ kind: 'approval' }, signal, finish]
+    };
+    for (const steps of [
+      [signal, signal, finish],
+      [{ ...signal, url: 'https://example.com/arbitrary' }, finish]
+    ])
+      expect((await flow('save', { ...config, steps })).status).toBe(400);
+    const { id } = await (await flow('save', config)).json();
+    expect((await flow('manage', { id, action: 'active' })).status).toBe(200);
+    const tick = () =>
+      tickTenant(db, workspace, {
+        answer: async () => {
+          throw Error('Unexpected provider call');
+        }
+      });
+    const sql = (q: string) => db.withTenantScope(scope, (c) => c.query(q));
+    const events = () => sql('SELECT payload,state FROM webhook_deliveries');
+    const otherSession = (await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'Separate'
+    ))!;
+    const other = (await auth.principal(otherSession.token))!;
+    const foreign = { tenantId: [...other.memberships.keys()][0]!, userId: other.userId };
+    for (const subscribed of [false, true]) {
+      if (subscribed)
+        expect(
+          (await call('subscribe', { event: 'run.signal', endpoint: 'https://example.com/run' }))
+            .status
+        ).toBe(200);
+      const run = { id, question: 'private details', requestId: crypto.randomUUID() };
+      const { id: runId } = await (await flow('run', run)).json();
+      expect(runId).toBeTruthy();
+      expect((await (await flow('run', run)).json()).id).toBe(runId);
+      await tick();
+      const approval = { action: 'approve', id: runId };
+      expect((await workflows(db, foreign, 'manage', approval)).status).toBe(409);
+      expect((await events()).rows).toHaveLength(0);
+      expect((await flow('manage', approval)).status).toBe(200);
+      await Promise.all([tick(), tick()]);
+      await tick();
+      const result = await db.withTenantScope(scope, (c) =>
+        c.query(
+          "SELECT r.state,r.error,s.detail FROM agent_runs r JOIN agent_run_steps s ON s.run_id=r.id AND s.tenant_id=r.tenant_id WHERE r.id=$1 AND s.kind='signal'",
+          [runId]
+        )
+      );
+      expect(result.rows).toEqual([
+        subscribed
+          ? { state: 'done', error: null, detail: { queued: 1, next: 2 } }
+          : { state: 'failed', error: 'NO_SIGNAL_SUBSCRIBER', detail: { queued: 0 } }
+      ]);
+      if (!subscribed) continue;
+      expect((await events()).rows).toEqual([
+        {
+          state: 'pending',
+          payload: {
+            action: 'run.signal',
+            tenantId: workspace,
+            targetId: runId,
+            eventId: expect.any(String),
+            occurredAt: expect.any(String)
+          }
+        }
+      ]);
+      expect(
+        (
+          await db.withTenantScope(foreign, (c) =>
+            c.query('SELECT payload FROM webhook_deliveries')
+          )
+        ).rows
+      ).toHaveLength(0);
+      await deliverOne(db, workspace, async () => 204);
+      expect((await events()).rows[0]?.state).toBe('delivered');
+    }
+  });
   it('schedules one private follow-up event and suppresses obsolete dispatch and retry', async () => {
     const auth = new AuthenticationService(db);
     const session = (await auth.register(
@@ -729,7 +835,7 @@ live('HTTP security integration', () => {
       .filter((line) => line.startsWith('- `'))
       .map((line) => line.slice(3, -1));
     expect(info.events).toEqual(documented);
-    expect(new Set(documented).size).toBe(52);
+    expect(new Set(documented).size).toBe(53);
     // Check all database constraints and the transactional trigger without persisting subscriptions.
     await expect(
       db.withTenantScope(scope, async (c) => {

@@ -58,7 +58,8 @@ const eventType = z.enum([
   'quota.documents_reached',
   'quota.storage_reached',
   'quota.requests_reached',
-  'quota.tokens_reached'
+  'quota.tokens_reached',
+  'run.signal'
 ]);
 const uuid = z.uuid();
 const json = (v: unknown, status = 200) =>

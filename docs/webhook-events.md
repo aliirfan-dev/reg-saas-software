@@ -60,6 +60,11 @@ An audit insertion queues the delivery in the originating transaction. Run `pnpm
 - `quota.storage_reached`
 - `quota.requests_reached`
 - `quota.tokens_reached`
+- `run.signal`
+
+### Workflow notifications (056)
+
+Add one signed notification step per workflow and explicitly subscribe in Event deliveries. The target ID is the run. All enabled workspace subscriptions for this action receive the same envelope without task input or model output. Place an approval before the step when appropriate. No subscribers causes NO_SIGNAL_SUBSCRIBER. Queuing does not guarantee delivery. Check delivery history and deduplicate retries by event ID. Cancellation cannot recall an already queued message.
 
 ### Capacity notifications (055)
 

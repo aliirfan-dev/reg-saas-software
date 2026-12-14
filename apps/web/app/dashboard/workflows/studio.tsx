@@ -49,6 +49,7 @@ type Data = {
             revision?: string;
             status?: string;
             next?: number;
+            queued?: number;
             sources?: string[];
             evaluation?: {
               passed: boolean;
@@ -71,6 +72,7 @@ const empty: WorkflowStep[] = [{ kind: 'approval' }, { kind: 'finish' }];
 const labels: Record<WorkflowStep['kind'], string> = {
   agent: 'Assistant',
   branch: 'Condition',
+  signal: 'Signed notification',
   approval: 'Owner approval',
   delay: 'Wait',
   finish: 'Finish'
@@ -168,7 +170,7 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
   function updateStep(index: number, step: WorkflowStep) {
     setSteps((current) => current.map((value, position) => (position === index ? step : value)));
   }
-  function addStep(kind: 'agent' | 'branch' | 'delay' | 'approval') {
+  function addStep(kind: 'agent' | 'branch' | 'delay' | 'approval' | 'signal') {
     const step: WorkflowStep =
       kind === 'agent'
         ? { kind, bot: availableBots[0]?.id ?? '', context: 'question' }
@@ -492,6 +494,13 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
                         />
                       </label>
                     )}
+                    {step.kind === 'signal' && (
+                      <p>
+                        Queue a signed run.signal event for every enabled subscriber in this
+                        workspace. Only event and run identifiers with the timestamp are sent.
+                        Without a subscription the run stops. Delivery is asynchronous.
+                      </p>
+                    )}
                     {step.kind === 'approval' && (
                       <p>An owner must approve before the next step can run.</p>
                     )}
@@ -530,6 +539,15 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
                     onClick={() => addStep('approval')}
                   >
                     Add approval
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      busy || steps.length >= 12 || steps.some((step) => step.kind === 'signal')
+                    }
+                    onClick={() => addStep('signal')}
+                  >
+                    Add signed notification
                   </button>
                 </div>
                 <p className="workflow-hint">
@@ -714,6 +732,7 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
                           {detail.revision && `v${detail.revision}`} · {detail.status}
                         </>
                       )}
+                      {kind === 'signal' && <span> Deliveries queued: {detail.queued}</span>}
                       {detail.next !== undefined &&
                         kind !== 'finish' &&
                         ` → step ${detail.next + 1}`}
