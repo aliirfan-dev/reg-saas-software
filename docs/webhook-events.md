@@ -99,3 +99,13 @@ const inbox = createInbox(new DatabaseSync(privatePath), {
 At your HTTPS edge accept POST only. Reject duplicate signature headers, compressed bodies, invalid UTF-8 and bodies larger than 8192 bytes before buffering. Pass the unmodified UTF-8 body and Fetch Headers to `await inbox.receive(headers, raw)`. Return 2xx only for applied or duplicate. Map invalid signatures, bodies and conflicts to a generic 400. Return 503 for storage failures. Do not log headers or payloads. Rotate the configured version and key together.
 
 Call `inbox.next()` for the oldest pending item. Apply only authorized local work, using the event ID as an idempotency key. Call `inbox.acknowledge(item.deliveryId)` only after success. A crash between work and acknowledgement can repeat the work. Receipts remain for deduplication. Keep the same subscription and tenant binding across key rotation. Monitor storage growth and protect backups. This helper does not open a network listener or grant permission to query the originating workspace.
+
+## Python receiver
+
+Use Python 3.11 or newer with the standard library. The cross-language test requires python on Windows or python3 on Linux. Import Inbox from packages/webhook-receiver/rag_inbox.py on the private receiving service.
+
+Open a dedicated sqlite3.connect(path, isolation_level=None) connection with private file permissions per handler. Construct Inbox(db, tenant_id=tenant, subscription=sub, action=action, key=secret, version=version) using trusted subscription settings from the secret manager. Match the action exactly to the subscription. Never read these settings from an incoming request. Use distinct stores for unrelated consumers.
+
+Enforce an 8192-byte limit before reading the body and reject duplicate signature headers at ingress. Supply inbox.receive(header_pairs, raw_bytes) with unmodified body bytes and string header pairs preserving duplicates. Return 204 for applied or duplicate only after it returns. Reject ValueError with a generic 400 and retry transient storage failures via 503. Never log the request or exception locals.
+
+Use one consumer per subscription. inbox.pending() yields (delivery_id, event) or None. Use the delivery identifier to deduplicate downstream effects before inbox.acknowledge(delivery_id). Reopen the same file when rotating keys. Do not delete receipts during replay. This verifies the local protocol, not public HTTPS routing or downstream delivery.
