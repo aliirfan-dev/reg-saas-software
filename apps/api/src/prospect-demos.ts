@@ -67,7 +67,8 @@ export async function handleDemos(
         title: row.demo_title,
         website: row.website_url,
         welcome,
-        converted: converting || row.previously_claimed
+        converted: converting || row.previously_claimed,
+        chatbotId: converting || row.previously_claimed ? row.demo_id : null
       });
     });
   }

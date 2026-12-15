@@ -1,9 +1,16 @@
 'use client';
 import { useState } from 'react';
+import WebsiteImport from '../knowledge-base/website-import';
 import Link from 'next/link';
 import { tenantFetch } from '../../../lib/tenant-fetch';
 type Demo = { id: string; title: string; status: string; website: string; expires_at: string };
-type Offer = { title: string; welcome: string; website: string; converted: boolean };
+type Offer = {
+  title: string;
+  welcome: string;
+  website: string;
+  converted: boolean;
+  chatbotId: string | null;
+};
 export default function Manager({
   tenant,
   initial,
@@ -181,6 +188,7 @@ export default function Manager({
               type="password"
               required
               value={entered}
+              disabled={busy}
               maxLength={43}
               onChange={(e) => {
                 setEntered(e.target.value);
@@ -196,7 +204,24 @@ export default function Manager({
             <p>{preview.website}</p>
             <p>{preview.welcome}</p>
             {preview.converted ? (
-              <Link href="/dashboard/chatbots">Manage assistant</Link>
+              <>
+                <Link href={'/dashboard/chatbots?tenant=' + tenant}>Manage assistant</Link>
+                {preview.chatbotId && (
+                  <WebsiteImport
+                    key={preview.chatbotId}
+                    tenantId={tenant}
+                    bots={[]}
+                    destination={{
+                      id: preview.chatbotId,
+                      name: preview.title,
+                      url: preview.website
+                    }}
+                  />
+                )}
+                <Link href={'/dashboard/knowledge-base?tenant=' + tenant}>
+                  Check document status
+                </Link>
+              </>
             ) : (
               <button
                 disabled={busy}

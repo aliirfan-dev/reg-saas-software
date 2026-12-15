@@ -64,6 +64,10 @@ The workflow integration test covers owner approval, cross-workspace rejection, 
 
 Migrate before updating the API, allow the startup suffix through the public proxy and refresh cached widget scripts. Owners use a short-lived diagnostic on a saved HTTPS origin. The fragment can be read by site scripts and a browser history entry can retain it. The random code grants no access and expires in five minutes. A report can be simulated by someone holding the code. Never use it as proof of ownership, a verified identity or a billing event. Do not use this check on fragment-routed sites. Chrome loads a separate disposable HTTPS page on an allowed origin with the diagnostic fragment, then checks the owner report. No external site, message or provider is exercised.
 
+### Demo knowledge import
+
+The receiving owner must first redeem a valid offer. Conversion creates an inactive assistant. The importer targets only that assistant and requires a separate authorization checkbox before fetching public HTML. The browser smoke uses an isolated verified-email fixture, a second tenant, controlled website HTML and the real upload queue. It checks the resulting assistant and document association in PostgreSQL. It does not certify live crawling or provider indexing.
+
 ### Rollout boundaries
 
 Apply 040 and 041 in sequence through the serialized migration runner before exposing the new API. Replace API, event worker and consumer code before enabling new subscriptions. Existing scopes do not expand. Previous v1 deliveries keep their original bodies. Old receiver builds can reject unknown actions. Pause new subscriptions and drain in-flight deliveries before rolling application code back. Keep the expanded constraints and audit history in place. Never delete consent, payment or event records to make a downgrade succeed.

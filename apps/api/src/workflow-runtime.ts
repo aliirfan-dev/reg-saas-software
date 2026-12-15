@@ -207,15 +207,23 @@ export async function tickWorkflows(db: Database, rag: Pick<RagService, 'answer'
   return forActiveTenants(db, (id) => tickTenant(db, id, rag));
 }
 export async function forActiveTenants(db: Database, tick: (tenant: string) => Promise<void>) {
+  let processed = 0,
+    failed = 0;
   let cursor: string | null = null;
   for (;;) {
     const page: { rows: { id: string }[] } = await db.query(
       "SELECT id FROM tenants WHERE ($1::uuid IS NULL OR id>$1) AND status IN('active','trial') ORDER BY id LIMIT 100",
       [cursor]
     );
-    if (!page.rows.length) return;
+    if (!page.rows.length) return { processed, failed };
     for (const t of page.rows) {
-      await tick(t.id);
+      // Each tick owns its transaction. A failed tenant must not starve later pages.
+      try {
+        await tick(t.id);
+        processed++;
+      } catch {
+        failed++;
+      }
       cursor = t.id;
     }
   }

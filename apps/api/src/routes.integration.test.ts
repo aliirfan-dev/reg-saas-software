@@ -8,7 +8,7 @@ import { verifyDelivery } from '../../../packages/webhook-receiver/verify-delive
 import { webhookMetrics } from './operations.js';
 import { consumeEvent, deliverOne } from './event-delivery.js';
 import { workflows } from './workflows.js';
-import { tickTenant } from './workflow-runtime.js';
+import { forActiveTenants, tickTenant } from './workflow-runtime.js';
 import { handleDemos } from './prospect-demos.js';
 import { RagService } from './rag-service.js';
 import { AuthenticationService } from './auth.js';
@@ -659,6 +659,35 @@ live('HTTP security integration', () => {
     expect(await last?.json()).toEqual({ error: 'RATE_LIMITED' });
   });
 
+  it('continues a scheduled pass beyond one tenant failure and across page boundaries', async () => {
+    const group = crypto.randomUUID();
+    const ids = await db.query<{ id: string; status: string }>(
+      "INSERT INTO tenants(name,slug,status) SELECT 'Scheduler test', $1::text||i::text, CASE WHEN i=102 THEN 'suspended'::tenant_status WHEN i=101 THEN 'trial'::tenant_status ELSE 'active'::tenant_status END FROM generate_series(1,102) i RETURNING id,status",
+      [group]
+    );
+    try {
+      const all = new Set(ids.rows.map((r) => r.id));
+      const seen: string[] = [];
+      const pass = await forActiveTenants(db, async (id) => {
+        if (!all.has(id)) return;
+        seen.push(id);
+        if (seen.length === 1) throw Error('private failure details');
+      });
+      expect(pass.failed).toBe(1);
+      expect(pass.processed).toBeGreaterThanOrEqual(100);
+      expect(JSON.stringify(pass)).not.toContain('private');
+      expect(seen).toEqual(
+        ids.rows
+          .filter((row) => row.status !== 'suspended')
+          .map((x) => x.id)
+          .sort()
+      );
+    } finally {
+      await db.query("DELETE FROM tenants WHERE id=ANY($1::uuid[]) AND name='Scheduler test'", [
+        ids.rows.map((x) => x.id)
+      ]);
+    }
+  });
   it('queues only approved run identifiers once and fails closed without subscribers', async () => {
     const auth = new AuthenticationService(db);
     const session = (await auth.register(
@@ -1487,8 +1516,12 @@ live('HTTP security integration', () => {
       })
     ).rejects.toThrow('quota');
     expect((await (await redeem('preview')).json()).converted).toBe(false);
+    expect((await (await redeem('preview')).json()).chatbotId).toBeNull();
     const both = await Promise.all([redeem('convert'), redeem('convert')]);
     expect(both.map((r) => r.status)).toEqual([200, 200]);
+    for (const r of both)
+      expect(await r.json()).toMatchObject({ converted: true, chatbotId: demo.id });
+    expect((await (await redeem('preview')).json()).chatbotId).toBe(demo.id);
     const bots = await db.withTenantScope(target, (c) =>
       c.query('SELECT is_active,welcome_message FROM chatbots WHERE id=$1', [demo.id])
     );

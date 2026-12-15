@@ -1351,6 +1351,79 @@ try {
         width === 390,
         '.workflow-node:nth-child(2)'
       );
+    const demoDb = createDatabase(databaseUrl.href);
+    try {
+      const { handleDemos } = await import('../apps/api/src/prospect-demos.ts');
+      const sender = { tenantId: otherTenant, userId: otherIdentity.userId };
+      const receiver = { tenantId, userId: identity.userId };
+      const leadId = (
+        await demoDb.withTenantScope(sender, (c) =>
+          c.query(
+            'INSERT INTO leads(tenant_id,email,consented_at) VALUES(app_tenant_id(),$1,now()) RETURNING id',
+            [email]
+          )
+        )
+      ).rows[0].id;
+      const offer = await handleDemos(
+        demoDb,
+        sender,
+        'create',
+        { leadId, website: 'https://docs.example.com/guide', days: 1, consent: true },
+        async () => {
+          throw Error('Unexpected conversion');
+        },
+        async (url) => ({ url, title: 'Browser demonstration' })
+      );
+      assert.equal(offer.status, 201);
+      const { code, id: demoId } = await offer.json();
+      await demoDb.withTenantScope(receiver, (c) =>
+        c.query(
+          'INSERT INTO workspace_email_verification(tenant_id,user_id,email,challenge_id,expires_at,verified_at) VALUES(app_tenant_id(),app_user_id(),$1,gen_random_uuid(),now(),now()) ON CONFLICT(tenant_id,user_id) DO UPDATE SET verified_at=now()',
+          [email]
+        )
+      );
+      await navigate(app.origin + '/dashboard/demos?tenant=' + tenantId);
+      await hasText('Redeem a demo');
+      await fill('form input[type=password]', code);
+      await clickControl('Preview assistant');
+      await hasText('Ask about Browser demonstration.');
+      assert.equal(await evaluate("!!document.querySelector('#website-import')"), false);
+      await clickControl('Create assistant in this workspace');
+      await hasText('Destination: Browser demonstration');
+      assert.equal(
+        await evaluate("document.querySelector('#website-import input[name=url]').readOnly"),
+        true
+      );
+      assert.equal(await evaluate("!!document.querySelector('#website-import select')"), false);
+      await evaluate(
+        "document.querySelectorAll('#website-import input[type=checkbox]').forEach(e=>e.click())"
+      );
+      await clickControl('Preview website');
+      await hasText('2 pages ready for review');
+      await clickControl('Import this page');
+      await hasText('Queued for indexing. Check the knowledge base.');
+      const docs = (scope) =>
+        demoDb.withTenantScope(scope, (c) =>
+          c.query(
+            'SELECT b.is_active,d.filename FROM knowledge_sources k JOIN documents d ON d.tenant_id=k.tenant_id AND d.knowledge_source_id=k.id JOIN chatbots b ON b.id=k.chatbot_id AND b.tenant_id=k.tenant_id WHERE k.chatbot_id=$1 AND k.tenant_id=app_tenant_id()',
+            [demoId]
+          )
+        );
+      assert.deepEqual((await docs(receiver)).rows, [
+        { is_active: false, filename: 'docs.example.com-guide.txt' }
+      ]);
+      assert.equal((await docs(sender)).rows.length, 0);
+      for (const width of [1440, 768, 390])
+        await screenshot(
+          width,
+          width === 390 ? 844 : 1024,
+          'demo-import-' + width + '.png',
+          width === 390,
+          '#website-import'
+        );
+    } finally {
+      await demoDb.close();
+    }
     await navigate(app.origin + '/dashboard/knowledge-base?tenant=' + tenantId);
     await hasText('Import website text');
     await fill('#website-import input[name=url]', 'https://docs.example.com/guide');
@@ -1693,6 +1766,9 @@ try {
         'memory-list-1440.png',
         'memory-list-768.png',
         'memory-list-390.png',
+        'demo-import-1440.png',
+        'demo-import-768.png',
+        'demo-import-390.png',
         'startup-390.png',
         'startup-768.png',
         'startup-1440.png',

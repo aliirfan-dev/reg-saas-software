@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll RAG+ events after each completed pass
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+Unit=rag-events.service
+
+[Install]
+WantedBy=timers.target

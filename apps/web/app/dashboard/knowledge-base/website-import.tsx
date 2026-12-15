@@ -5,11 +5,13 @@ type Page = { url: string; filename: string; text: string; links: string[] };
 export default function WebsiteImport({
   tenantId,
   bots,
-  refresh
+  refresh,
+  destination
 }: {
   tenantId: string;
   bots: { id: string; name: string }[];
-  refresh: () => Promise<void>;
+  refresh?: () => Promise<void>;
+  destination?: { id: string; name: string; url: string };
 }) {
   const [pages, setPages] = useState<Page[]>([]),
     [busy, setBusy] = useState(false),
@@ -68,7 +70,8 @@ export default function WebsiteImport({
       'file',
       new File(['Source: ' + page.url + '\n\n' + page.text], page.filename, { type: 'text/plain' })
     );
-    if (bot) form.set('chatbotId', bot);
+    const target = destination?.id ?? bot;
+    if (target) form.set('chatbotId', target);
     try {
       const r = await tenantFetch(base + '/documents', { method: 'POST', body: form });
       const data = await r.json();
@@ -84,10 +87,12 @@ export default function WebsiteImport({
       setNotice(
         data.error
           ? 'Saved but the worker is unavailable. Check document status.'
-          : 'Queued for indexing. Check document status below.'
+          : destination
+            ? 'Queued for indexing. Check the knowledge base.'
+            : 'Queued for indexing. Check document status below.'
       );
       try {
-        await refresh();
+        await refresh?.();
       } catch {
         setNotice('Saved. Reload to check indexing status.');
       }
@@ -100,6 +105,11 @@ export default function WebsiteImport({
   return (
     <section className="panel stack" id="website-import">
       <h2>Import website text</h2>
+      {destination && (
+        <p>
+          Destination: {destination.name}. Select only public pages you are authorized to import.
+        </p>
+      )}
       <p>
         Review public HTML before indexing. Scripts are not run. Check for private text or
         misleading instructions. Each imported page uses document capacity and may incur embedding
@@ -118,6 +128,8 @@ export default function WebsiteImport({
           <input
             type="url"
             name="url"
+            defaultValue={destination?.url}
+            readOnly={!!destination}
             required
             maxLength={1024}
             pattern="https://.+"
@@ -134,7 +146,7 @@ export default function WebsiteImport({
         <button disabled={busy}>Preview website</button>
       </form>
       <p role="status">{notice}</p>
-      {pages.length > 0 && (
+      {!destination && pages.length > 0 && (
         <label>
           Destination for selected pages
           <select disabled={busy} value={bot} onChange={(e) => setBot(e.target.value)}>

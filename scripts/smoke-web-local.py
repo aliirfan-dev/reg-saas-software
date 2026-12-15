@@ -225,6 +225,11 @@ def main():
                        "DATABASE_URL":runtime_database,"CREDENTIAL_ENCRYPTION_KEY":test_encryption_key},
                        check=True,timeout=60)
         print("PASS workflow scheduler command on fresh disposable database.",flush=True)
+        subprocess.run([pnpm,"run","events:tick"],env={**safe,"NODE_ENV":"test",
+                       "APP_BASE_URL":"https://console.rag.test","API_BASE_URL":"https://api.rag.test",
+                       "DATABASE_URL":runtime_database,"CREDENTIAL_ENCRYPTION_KEY":test_encryption_key},
+                       check=True,timeout=60)
+        print("PASS signed event scheduler command on fresh disposable database.",flush=True)
         if os.environ.get("MEMORY_BROWSER_ONLY") != "1":
             test_filter = os.environ.get("SMOKE_TEST_FILE")
             # Invoke the same installed runner without keeping pnpm and its shell in memory.
