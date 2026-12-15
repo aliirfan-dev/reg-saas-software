@@ -1728,7 +1728,7 @@ export async function handleApiRequest(r: Request, s: Services): Promise<Respons
     );
   }
   const automation = url.pathname.match(
-    /^\/v1\/tenants\/([^/]+)\/workflows(?:\/(save|access|run|manage))?$/
+    /^\/v1\/tenants\/([^/]+)\/workflows(?:\/(save|access|run|manage|batch))?$/
   );
   if (automation) {
     if (!principal) return json({ error: 'UNAUTHORIZED' }, 401);

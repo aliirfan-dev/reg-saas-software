@@ -1325,6 +1325,42 @@ live('HTTP security integration', () => {
       });
       expect((await list()).runs[1].history[0].detail.evaluation.passed).toBe(true);
       expect(http).toHaveBeenCalledTimes(6);
+      const second = await (await call('save', { ...scenario, name: 'Positive control' })).json();
+      const a = { id: saved.id, revision: 2 },
+        b = { id: second.id, revision: 1 };
+      const requestId = crypto.randomUUID();
+      const postBatch = (target: string, cases = [a, b], h: Record<string, string> = headers) =>
+        handler(
+          request('/v1/tenants/' + target + '/workflows/batch', {
+            method: 'POST',
+            headers: h,
+            body: JSON.stringify({ requestId, cases })
+          })
+        );
+      const batch = (cases = [a, b]) => postBatch(tenantId, cases);
+      expect((await postBatch(crypto.randomUUID())).status).toBe(403);
+      expect((await postBatch(tenantId, [a, b], { cookie: headers.cookie })).status).toBe(403);
+      expect((await postBatch(tenantId, [a, b], {})).status).toBe(401);
+      expect((await batch()).status).toBe(409);
+      expect((await call('manage', { id: b.id, action: 'active' })).status).toBe(200);
+      expect((await batch([a, a])).status).toBe(400);
+      expect((await batch([{ ...a, revision: 1 }, b])).status).toBe(409);
+      expect((await batch([a, { ...b, id: crypto.randomUUID() }])).status).toBe(409);
+      const batchReplies = await Promise.all([batch(), batch([b, a])]);
+      expect(batchReplies.map((r) => r.status).sort()).toEqual([200, 201]);
+      const submitted = await batchReplies[0]!.json();
+      expect(await batchReplies[1]!.json()).toEqual(submitted);
+      expect(submitted.runs).toHaveLength(2);
+      expect((await batch([a, { ...b, revision: 2 }])).status).toBe(409);
+      await tick();
+      await tick();
+      await tick();
+      const results = (await list()).runs.slice(0, 2);
+      expect(results.map((r: { state: string }) => r.state).sort()).toEqual(['done', 'failed']);
+      expect(results.map((r: { id: string }) => r.id).sort()).toEqual(
+        submitted.runs.map((r: { id: string }) => r.id).sort()
+      );
+      expect(http).toHaveBeenCalledTimes(10);
     } finally {
       vi.unstubAllEnvs();
     }

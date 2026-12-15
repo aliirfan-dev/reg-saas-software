@@ -990,6 +990,55 @@ try {
     );
     await clickControl('Cancel run');
     await until(() => evaluate("!document.querySelector('#recent-executions blockquote')"));
+
+    await navigate(new URL('/dashboard/workflows', app).href);
+    await clickControl('New retrieval test');
+    await hasText('Saved question');
+    const another = 'Second ' + caseName;
+    await fill('form.stack input[maxlength="100"]', another);
+    await fill('[name=testPrompt]', 'Can I return a product?');
+    await fill('[name=expectedText]', '30 days');
+    await fill('[name=expectedSource]', 'returns.pdf');
+    await clickControl('Save paused version');
+    await hasText(another);
+    await until(() =>
+      evaluate(
+        "(()=>{const x=[...document.querySelectorAll('.workflow-summary')].find(x=>x.querySelector('h3')?.textContent===" +
+          JSON.stringify(another) +
+          ");const b=[...x.querySelectorAll('button')].find(b=>b.textContent.trim()==='Enable'&&!b.disabled);if(!b)return false;b.click();return true})()"
+      )
+    );
+    await hasText('Queue selected tests');
+    await until(() =>
+      evaluate("document.querySelectorAll('#evaluation-batch input:enabled').length===2")
+    );
+    await evaluate(
+      "document.querySelectorAll('#evaluation-batch input').forEach(x=>x.click());window.confirm=()=>false"
+    );
+    await clickControl('Queue selected tests');
+    await evaluate('window.confirm=()=>true');
+    await clickControl('Queue selected tests');
+    await hasText('Submitted 2 tests');
+    await until(() =>
+      evaluate("document.querySelectorAll('#recent-executions article strong').length>=2")
+    );
+    for (const width of [1440, 768, 390])
+      await screenshot(
+        width,
+        width === 390 ? 844 : 1024,
+        'batch-' + width + '.png',
+        width === 390,
+        '#evaluation-batch'
+      );
+    for (const count of [2, 1, 0]) {
+      await until(() =>
+        evaluate(
+          "[...document.querySelectorAll('#recent-executions button')].filter(b=>b.textContent.trim()==='Cancel run').length===" +
+            count
+        )
+      );
+      if (count) await clickControl('Cancel run');
+    }
   } finally {
     await checkDb.close();
   }
@@ -1779,6 +1828,9 @@ try {
         'evaluation-1440.png',
         'evaluation-768.png',
         'evaluation-390.png',
+        'batch-1440.png',
+        'batch-768.png',
+        'batch-390.png',
         'workflow-768.png',
         'workflow-390.png',
         'workflow-execution-1440.png',

@@ -152,6 +152,19 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
+  const [selection, setSelection] = useState<Record<string, number>>({}),
+    [batchIds, setBatchIds] = useState<string[]>([]);
+  const batch = useRef({ payload: '', id: '' });
+  const tests = data.flows.filter((f) => f.state === 'active' && scenario(f.steps));
+  const selected = tests
+    .filter((f) => selection[f.id] === f.revision)
+    .map(({ id, revision }) => ({ id, revision }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const results = data.runs.filter((run) => batchIds.includes(run.id));
+  const passed = results.filter(
+    (run) => run.history?.[0]?.detail.evaluation?.passed && run.state === 'done'
+  ).length;
+  const failed = results.filter((run) => run.state === 'failed').length;
   const request = useRef({ payload: '', id: '' });
   const eligibleBots = data.bots.filter((bot) => bot.is_active && bot.allow_workflow_rag);
   const usedBots = new Set(steps.flatMap((step) => (step.kind === 'agent' ? [step.bot] : [])));
@@ -645,6 +658,57 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
           </article>
         ))}
       </section>
+      {tests.length >= 2 && (
+        <section className="panel stack" id="evaluation-batch">
+          <h2>Run a retrieval test batch</h2>
+          <p>
+            Select 2 to 10 active tests. Each test uses workspace quota and may incur provider
+            charges. Required approvals still apply.
+          </p>
+          {tests.map((f) => {
+            const checked = selection[f.id] === f.revision;
+            return (
+              <label key={f.id}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={busy || (!checked && selected.length >= 10)}
+                  onChange={() => setSelection({ ...selection, [f.id]: checked ? 0 : f.revision })}
+                />
+                {f.name} · version {f.revision}
+              </label>
+            );
+          })}
+          <button
+            type="button"
+            disabled={busy || selected.length < 2}
+            onClick={() => {
+              if (!confirm('Queue ' + selected.length + ' retrieval tests with workspace quota?'))
+                return;
+              void act(async () => {
+                const payload = JSON.stringify(selected);
+                if (batch.current.payload !== payload)
+                  batch.current = { payload, id: crypto.randomUUID() };
+                const result = await send('batch', {
+                  requestId: batch.current.id,
+                  cases: selected
+                });
+                setBatchIds(result.runs.map((r: { id: string }) => r.id));
+                batch.current.payload = '';
+                setSelection({});
+              });
+            }}
+          >
+            Queue selected tests
+          </button>
+          {batchIds.length > 0 && (
+            <p role="status">
+              Submitted {batchIds.length} tests. Visible results: {passed} passed, {failed} failed.
+              Follow the marked runs under Recent executions. Only the latest 30 runs are shown.
+            </p>
+          )}
+        </section>
+      )}
       <section className="panel" id="recent-executions">
         <h2>Recent executions</h2>
         <button className="secondary" disabled={busy} onClick={() => void act(async () => {})}>
@@ -654,6 +718,7 @@ export default function Studio({ path, initial }: { path: string; initial: Data 
         {data.runs.map((run) => (
           <article key={run.id} className="workflow-summary">
             <h3>{run.name}</h3>
+            {batchIds.includes(run.id) && <strong>Selected batch</strong>}
             <p>
               {run.state}
               {run.state !== 'done' && ` · step ${run.step + 1}`} · version {run.revision} ·{' '}

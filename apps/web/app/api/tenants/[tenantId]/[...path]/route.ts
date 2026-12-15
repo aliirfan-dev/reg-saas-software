@@ -23,7 +23,7 @@ async function forward(r: NextRequest, params: Promise<{ tenantId: string; path:
     ['POST', 'PATCH'].includes(method) &&
     (path.join('/') === 'memories' ||
       /^memories\/[a-z0-9-]+$/i.test(path.join('/')) ||
-      /^workflows\/(save|access|run|manage)$/i.test(path.join('/')) ||
+      /^workflows\/(save|access|run|manage|batch)$/i.test(path.join('/')) ||
       /^chatbots\/[a-z0-9-]+\/revisions(?:\/draft)?$/i.test(path.join('/')))
   ) {
     const body = await r.text();

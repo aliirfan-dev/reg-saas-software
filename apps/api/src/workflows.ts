@@ -181,6 +181,70 @@ export async function workflows(db: Database, scope: TenantScope, op: string, bo
         );
       return json({ ok: true });
     }
+    if (op === 'batch') {
+      const input = z
+        .strictObject({
+          requestId: z.uuid(),
+          cases: z
+            .array(z.strictObject({ id: z.uuid(), revision: z.number().int().positive() }))
+            .min(2)
+            .max(10)
+        })
+        .safeParse(body);
+      if (
+        !input.success ||
+        new Set(input.data.cases.map((item) => item.id)).size !== input.data.cases.length
+      )
+        return bad();
+      const { cases, requestId } = input.data;
+      const key = 'evaluation:' + requestId.toLowerCase();
+      const prior = await c.query(
+        'SELECT id,workflow_id,revision FROM agent_runs WHERE tenant_id=app_tenant_id() AND request_key=$1 ORDER BY workflow_id',
+        [key]
+      );
+      if (prior.rows.length) {
+        if (
+          prior.rows.length !== cases.length ||
+          prior.rows.some(
+            (r) => !cases.some((item) => item.id === r.workflow_id && item.revision === r.revision)
+          )
+        )
+          return bad(409);
+        return json({ runs: prior.rows });
+      }
+      const selected = await c.query(
+        `SELECT w.id,w.revision,v.steps->0->'check'->>'question' AS question
+ FROM agent_workflows w JOIN agent_workflow_versions v ON (v.tenant_id,v.workflow_id,v.revision)=(w.tenant_id,w.id,w.revision)
+ JOIN chatbots b ON b.tenant_id=w.tenant_id AND b.id::text=lower(v.steps->0->>'bot') AND b.is_active AND b.allow_workflow_rag AND b.archived_at IS NULL
+ WHERE w.tenant_id=app_tenant_id() AND w.id=ANY($1::uuid[]) AND w.state='active' AND w.trigger_kind='manual' AND v.steps->0->'check'->>'question' IS NOT NULL
+ ORDER BY w.id FOR SHARE OF b`,
+        [cases.map((item) => item.id)]
+      );
+      if (
+        selected.rows.length !== cases.length ||
+        selected.rows.some(
+          (r) => !cases.some((item) => item.id === r.id && item.revision === r.revision)
+        )
+      )
+        return bad(409);
+      const used = await c.query(
+        "SELECT count(*)::int AS n FROM agent_runs WHERE tenant_id=app_tenant_id() AND state IN ('queued','approval','calling')"
+      );
+      if (used.rows[0]!.n + cases.length > 32) return bad(409);
+      const runs = [];
+      for (const row of selected.rows) {
+        const run = (
+          await c.query(
+            'INSERT INTO agent_runs(tenant_id,workflow_id,revision,request_key,input,actor_id) VALUES(app_tenant_id(),$1,$2,$3,$4,app_user_id()) RETURNING id,workflow_id,revision',
+            [row.id, row.revision, key, row.question]
+          )
+        ).rows[0]!;
+        await audit(c, run.id, 'workflow.submitted');
+        runs.push(run);
+      }
+      return json({ runs }, 201);
+    }
+
     if (op === 'run') {
       const v = z
         .strictObject({
