@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { checkSchema } from './agent-evaluation.js';
 import type { Database, ScopedClient, TenantScope } from '@rag/database';
-const rules = z.discriminatedUnion('kind', [
+export const workflowStep = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('agent'),
     bot: z.uuid(),
@@ -18,7 +19,7 @@ const rules = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('delay'), seconds: z.number().int().min(1).max(3600) }),
   z.strictObject({ kind: z.literal('finish') })
 ]);
-export type Step = z.infer<typeof rules>;
+export type Step = z.infer<typeof workflowStep>;
 const definition = z
   .strictObject({
     id: z.uuid().optional(),
@@ -26,7 +27,7 @@ const definition = z
     name: z.string().trim().min(1).max(100),
     trigger: z.enum(['manual', 'interval', 'support.opened']),
     minutes: z.number().int().min(15).max(43200).optional(),
-    steps: z.array(rules).min(1).max(12)
+    steps: z.array(workflowStep).min(1).max(12)
   })
   .superRefine((v, c) => {
     if (
@@ -66,6 +67,67 @@ async function audit(c: ScopedClient, id: string, event: string) {
     [event, id]
   );
 }
+
+async function saveWorkflow(c: ScopedClient, body: unknown, requestId?: string) {
+  const input = definition.safeParse(body);
+  if (!input.success) return bad();
+  const v = input.data;
+
+  const fingerprint = requestId
+    ? createHash('sha256').update(JSON.stringify(v)).digest('hex')
+    : null;
+  if (requestId) {
+    if (v.id || v.expected !== 0) return bad();
+    const prev = (
+      await c.query(
+        'SELECT fingerprint,result FROM mcp_drafts WHERE tenant_id=app_tenant_id() AND user_id=app_user_id() AND request_id=$1',
+        [requestId]
+      )
+    ).rows[0];
+    if (prev) return prev.fingerprint === fingerprint ? json(prev.result) : bad(409);
+  }
+  for (const step of v.steps) {
+    if (
+      step.kind === 'agent' &&
+      !(
+        await c.query(
+          'SELECT id FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1 AND allow_workflow_rag AND is_active',
+          [step.bot]
+        )
+      ).rows.length
+    )
+      return bad();
+  }
+  const params = [v.name, v.trigger, v.minutes ?? null];
+  const result = v.id
+    ? await c.query(
+        "UPDATE agent_workflows SET name=$1,trigger_kind=$2,interval_minutes=$3,state='paused',next_at=NULL,revision=revision+1 WHERE id=$4 AND tenant_id=app_tenant_id() AND revision=$5 AND state<>'archived' RETURNING id,revision",
+        [...params, v.id, v.expected]
+      )
+    : v.expected === 0
+      ? await c.query(
+          "INSERT INTO agent_workflows(tenant_id,owner_id,name,trigger_kind,interval_minutes,state,revision) SELECT app_tenant_id(),app_user_id(),$1,$2,$3,'paused',1 WHERE (SELECT count(*) FROM agent_workflows WHERE tenant_id=app_tenant_id())<100 RETURNING id,revision",
+          params
+        )
+      : { rows: [] };
+  const row = result.rows[0];
+  if (!row) return bad(409);
+  await c.query(
+    'INSERT INTO agent_workflow_versions(tenant_id,workflow_id,revision,steps) VALUES(app_tenant_id(),$1,$2,$3)',
+    [row.id, row.revision, JSON.stringify(v.steps)]
+  );
+  await audit(c, row.id, 'workflow.saved');
+  if (requestId)
+    await c.query(
+      'INSERT INTO mcp_drafts(tenant_id,user_id,request_id,fingerprint,result) VALUES(app_tenant_id(),app_user_id(),$1,$2,$3)',
+      [requestId, fingerprint, JSON.stringify(row)]
+    );
+  return json(row, 201);
+}
+export async function saveMcpDraft(c: ScopedClient, body: unknown, requestId?: string) {
+  await lock(c);
+  return saveWorkflow(c, body, requestId);
+}
 export async function workflows(db: Database, scope: TenantScope, op: string, body: unknown) {
   return db.withTenantScope(scope, async (c) => {
     if (op === 'list') {
@@ -99,43 +161,7 @@ export async function workflows(db: Database, scope: TenantScope, op: string, bo
       return json({ flows: flows.rows, bots: bots.rows, runs: runs.rows });
     }
     await lock(c);
-    if (op === 'save') {
-      const input = definition.safeParse(body);
-      if (!input.success) return bad();
-      const v = input.data;
-      for (const step of v.steps) {
-        if (
-          step.kind === 'agent' &&
-          !(
-            await c.query(
-              'SELECT id FROM chatbots WHERE tenant_id=app_tenant_id() AND id=$1 AND allow_workflow_rag AND is_active',
-              [step.bot]
-            )
-          ).rows.length
-        )
-          return bad();
-      }
-      const params = [v.name, v.trigger, v.minutes ?? null];
-      const result = v.id
-        ? await c.query(
-            "UPDATE agent_workflows SET name=$1,trigger_kind=$2,interval_minutes=$3,state='paused',next_at=NULL,revision=revision+1 WHERE id=$4 AND tenant_id=app_tenant_id() AND revision=$5 AND state<>'archived' RETURNING id,revision",
-            [...params, v.id, v.expected]
-          )
-        : v.expected === 0
-          ? await c.query(
-              "INSERT INTO agent_workflows(tenant_id,owner_id,name,trigger_kind,interval_minutes,state,revision) SELECT app_tenant_id(),app_user_id(),$1,$2,$3,'paused',1 WHERE (SELECT count(*) FROM agent_workflows WHERE tenant_id=app_tenant_id())<100 RETURNING id,revision",
-              params
-            )
-          : { rows: [] };
-      const row = result.rows[0];
-      if (!row) return bad(409);
-      await c.query(
-        'INSERT INTO agent_workflow_versions(tenant_id,workflow_id,revision,steps) VALUES(app_tenant_id(),$1,$2,$3)',
-        [row.id, row.revision, JSON.stringify(v.steps)]
-      );
-      await audit(c, row.id, 'workflow.saved');
-      return json(row, 201);
-    }
+    if (op === 'save') return saveWorkflow(c, body);
     if (op === 'access') {
       const v = z
         .strictObject({ id: z.uuid(), allow: z.boolean(), requireApproval: z.boolean().optional() })

@@ -83,3 +83,9 @@ Migration 049 adds revision and UTC follow-up date. GET leads?page=1 returns ite
 ## Commercial scoring
 
 Migration 050 enables optional qualification signals on lead edits. Owners set integer points for need, budget, authority and timing via PATCH leads/scoring with the latest policy revision (zero for first configuration). The sum must be 100. Policies are append-only and changes are audited. Scores sum the weights of confirmed criteria at read time under the latest policy. No policy means no score. Absence of a signal adds zero. The score is a rubric, not a probability. Staff retain control over qualification and contact decisions. Deploy 049 and 050 in order before API and web updates.
+
+### External workflow tools
+
+Owners can authorize workflows:read for workflow_catalogue. This returns up to 100 definitions with the latest run state, revision and creation time, excluding task input and answers. The separate workflows:draft permission allows create_workflow_draft to save a new paused definition only. Use resources/read on rag://workflows/steps/v1 for the shared JSON Schema. Each graph needs 1–12 steps ending in finish. Branch targets are forward zero-based indexes. Use a distinct workflow-enabled assistant for each agent step. Use signal at most once. Only a manual, single assistant followed by finish may include an evaluation check.
+
+Supply requestId as a new UUID per intended creation. Reuse the same ID and definition on transport retry. Receipts are scoped to the workspace and consenting user. Changed input returns WORKFLOW_CONFLICT. The receipt describes the original save, not the current revision. Legacy calls without a requestId do not deduplicate. The owner must explicitly enable a draft from Workflow studio. There is no remote publish or run permission.

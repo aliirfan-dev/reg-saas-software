@@ -203,7 +203,7 @@ try {
     code_challenge_method: 'S256',
     code_challenge: challenge,
     state: id,
-    scope: 'workspace:read agents:read'
+    scope: 'workspace:read agents:read workflows:read workflows:draft'
   });
   const consentUrl = new URL('/api/mcp/oauth/authorize?' + query, app).href;
   await navigate(consentUrl);
@@ -235,7 +235,9 @@ try {
   assert.ok(
     consent.includes('rag-local') &&
       consent.includes('workspace:read') &&
-      consent.includes('agents:read'),
+      consent.includes('agents:read') &&
+      consent.includes('workflows:read') &&
+      consent.includes('workflows:draft'),
     'Consent must display client and reviewed scopes'
   );
   const consentFormState = await evaluate(
@@ -317,6 +319,31 @@ try {
     JSON.stringify(tool).includes('MCP browser ' + id),
     'Tool call must return only the newly authorized workspace'
   );
+
+  const draft = {
+    name: 'create_workflow_draft',
+    arguments: {
+      requestId: randomUUID(),
+      name: 'Authorized browser draft',
+      trigger: 'manual',
+      steps: [{ kind: 'approval' }, { kind: 'signal' }, { kind: 'finish' }]
+    }
+  };
+  const save = async () => (await (await rpc('tools/call', draft)).json()).result;
+  const created = await save();
+  assert.ok(created.structuredContent.id);
+  assert.deepEqual((await save()).structuredContent, created.structuredContent);
+  const rows = (
+    await (await rpc('tools/call', { name: 'workflow_catalogue', arguments: {} })).json()
+  ).result.structuredContent.result;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].state, 'paused');
+  await navigate(new URL('/dashboard/workflows', app).href);
+  await until(() =>
+    evaluate(
+      "Array.from(document.querySelectorAll('.workflow-summary h3')).filter(el=>el.textContent==='Authorized browser draft').length===1"
+    )
+  );
   await navigate(new URL('/dashboard/mcp', app).href);
   await until(() =>
     evaluate(
@@ -337,6 +364,7 @@ try {
       'document.body.innerText.includes("Revoked") && ![...document.querySelectorAll("button")].some(b=>b.innerText.trim()==="Disconnect")'
     )
   );
+  assert.ok(JSON.stringify(await save()).includes('mcp/www_authenticate'));
   const afterRevoke = await (
     await rpc('tools/call', { name: 'workspace_overview', arguments: {} })
   ).json();
@@ -345,7 +373,7 @@ try {
     'Disconnect must revoke access for subsequent tool calls'
   );
   console.log(
-    'PASS Chrome OAuth flow: sign-up, logout, sign-in return path, consent review, code callback, resource-bound PKCE exchange, MCP discovery/tool call, connection dashboard and disconnect.'
+    'PASS Chrome OAuth flow: sign-up, logout, sign-in return path, consent review, code callback, resource-bound PKCE exchange, MCP discovery/tool call, idempotent paused draft and dashboard visibility, connection dashboard and disconnect.'
   );
 } finally {
   socket?.close();

@@ -423,6 +423,104 @@ live('HTTP security integration', () => {
       ).json()
     ).toHaveProperty('result._meta.mcp/www_authenticate');
   });
+  it('creates one paused MCP workflow across retries and restricts execution metadata by scope', async () => {
+    const auth = new AuthenticationService(db);
+    const session = (await auth.register(
+      crypto.randomUUID() + '@example.invalid',
+      crypto.randomUUID(),
+      'MCP owner'
+    ))!;
+    const p = (await auth.principal(session.token))!;
+    const workspace = [...p.memberships.keys()][0]!,
+      scope = { tenantId: workspace, userId: p.userId };
+    const connection = async (permission: string) => {
+      const id = crypto.randomUUID(),
+        access = [workspace, p.userId, id, randomBytes(32).toString('base64url')].join('.');
+      await db.withTenantScope(scope, (c) =>
+        c.query(
+          "INSERT INTO mcp_connections(id,tenant_id,user_id,client_id,redirect_uri,resource,scopes,challenge,access_hash,access_until) VALUES($1,app_tenant_id(),app_user_id(),'rag-local','http://127.0.0.1:8765/callback','https://api.example.test/mcp',$2,$3,$4,now()+interval '5 minutes')",
+          [id, [permission], randomBytes(32).toString('base64url'), hashToken(access)]
+        )
+      );
+      return async (method: string, params: unknown) => {
+        const r = await handler(
+          request('/mcp', {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + access,
+              'content-type': 'application/json',
+              accept: 'application/json, text/event-stream'
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+          })
+        );
+        expect(r.status).toBe(200);
+        return (await r.json()).result;
+      };
+    };
+    const read = await connection('workflows:read'),
+      write = await connection('workflows:draft');
+    const resource = await read('resources/read', { uri: 'rag://workflows/steps/v1' });
+    const schema = JSON.parse(resource.contents[0].text);
+    expect(JSON.stringify(schema)).toContain('signal');
+    expect(JSON.stringify(schema)).toContain('approval');
+    const draft = {
+      name: 'Secure event',
+      trigger: 'manual',
+      requestId: crypto.randomUUID(),
+      steps: [{ kind: 'approval' }, { kind: 'signal' }, { kind: 'finish' }]
+    };
+    const submit = (args: object = draft, call = write) =>
+      call('tools/call', { name: 'create_workflow_draft', arguments: args });
+    expect((await submit(draft, read)).isError).toBe(true);
+    const [a, b] = await Promise.all([submit(), submit()]);
+    expect(a.isError).toBe(false);
+    expect(a.structuredContent.id).toBeTruthy();
+    expect(a.structuredContent).toEqual(b.structuredContent);
+    const id = a.structuredContent.id;
+    const conflict = await submit({ ...draft, name: 'Different' });
+    expect(conflict.isError).toBe(true);
+    expect(conflict.structuredContent.error).toBe('WORKFLOW_CONFLICT');
+    expect(
+      (
+        await submit({
+          ...draft,
+          requestId: crypto.randomUUID(),
+          steps: [{ kind: 'signal', endpoint: 'https://example.com' }, { kind: 'finish' }]
+        })
+      ).isError
+    ).toBe(true);
+    const catalogue = (call = read) =>
+      call('tools/call', { name: 'workflow_catalogue', arguments: {} });
+    expect((await catalogue(write)).isError).toBe(true);
+    expect((await catalogue()).structuredContent.result).toEqual([
+      expect.objectContaining({ id, state: 'paused', last_state: null })
+    ]);
+    await workflows(db, scope, 'manage', { id, action: 'active' });
+    await workflows(db, scope, 'run', {
+      id,
+      requestId: crypto.randomUUID(),
+      question: 'PRIVATE INPUT'
+    });
+    const list = await catalogue();
+    expect(list.structuredContent.result[0]).toMatchObject({
+      id,
+      last_state: 'queued',
+      last_revision: 1
+    });
+    expect(JSON.stringify(list)).not.toContain('PRIVATE INPUT');
+    expect(
+      (
+        await db.withTenantScope({ tenantId: tenant, userId: owner }, (c) =>
+          c.query('SELECT request_id FROM mcp_drafts WHERE request_id=$1', [draft.requestId])
+        )
+      ).rows
+    ).toHaveLength(0);
+    await db.withTenantScope(scope, (c) =>
+      c.query('UPDATE mcp_connections SET revoked_at=now() WHERE tenant_id=app_tenant_id()')
+    );
+    expect((await submit()).isError).toBe(true);
+  });
   it('rechecks owner membership inside the authorization transaction before issuing a code', async () => {
     const query = new URLSearchParams({
       response_type: 'code',

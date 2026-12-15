@@ -2,9 +2,9 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { Database, ScopedClient } from '@rag/database';
 import { z } from 'zod';
-import { authenticateMcp } from './mcp-auth.js';
+import { authenticateMcp, ownerCheck } from './mcp-auth.js';
 import { workspaceSummary } from './workspace-summary.js';
-import { workflows } from './workflows.js';
+import { saveMcpDraft, workflowStep } from './workflows.js';
 import { publishedArticles } from './product-knowledge.js';
 import {
   createMemory,
@@ -241,7 +241,11 @@ export async function mcpRequest(
         async (c) =>
           (
             await c.query(
-              'SELECT id,name,revision,state,trigger_kind FROM agent_workflows WHERE tenant_id=app_tenant_id() ORDER BY name LIMIT 100'
+              `SELECT w.id,w.name,w.revision,w.state,w.trigger_kind,latest.last_state,latest.last_revision,latest.last_started
+ FROM agent_workflows w LEFT JOIN LATERAL(
+ SELECT state AS last_state, revision AS last_revision,created_at AS last_started FROM agent_runs
+ WHERE tenant_id=app_tenant_id() AND workflow_id=w.id ORDER BY created_at DESC,id DESC LIMIT 1
+ ) latest ON true WHERE w.tenant_id=app_tenant_id() ORDER BY w.name,w.id LIMIT 100`
             )
           ).rows
       )
@@ -250,21 +254,57 @@ export async function mcpRequest(
     'create_workflow_draft',
     {
       description:
-        'Create a paused, versioned workflow draft. Review and activate it in the owner dashboard.',
+        'Create a paused workflow. Send a unique requestId UUID and reuse it for retries. Read rag://workflows/steps/v1 for step schemas. Only an owner can activate in the dashboard.',
       _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['workflows:draft'] }] },
       inputSchema: {
         name: z.string().min(1).max(100),
         trigger: z.enum(['manual', 'interval', 'support.opened']),
         minutes: z.number().int().min(15).max(43200).optional(),
+        requestId: z.uuid().optional(),
         steps: z.array(z.unknown()).min(1).max(12)
       }
     },
     async (v) => {
       if (!auth) return authRequired('workflows:draft', 'invalid_token');
       if (!allowed('workflows:draft')) return authRequired('workflows:draft', 'insufficient_scope');
-      return workflows(db, auth.scope, 'save', { ...v, expected: 0 }).then(async (r) => ({
-        content: [{ type: 'text' as const, text: JSON.stringify(await r.json()) }]
-      }));
+
+      return db.withTenantScope(auth.scope, async (c) => {
+        const live = await c.query(
+          `UPDATE mcp_connections SET last_tool=now() WHERE tenant_id=app_tenant_id() AND user_id=app_user_id() AND id=$1 AND access_hash=$2 AND resource=$3 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND access_until>clock_timestamp() AND 'workflows:draft'=ANY(scopes) AND ${ownerCheck} RETURNING id`,
+          [auth.id, auth.hash, api + '/mcp']
+        );
+        if (!live.rows.length) return authRequired('workflows:draft', 'invalid_token');
+        const { requestId, ...params } = v;
+        const r = await saveMcpDraft(c, { ...params, expected: 0 }, requestId);
+        const result = await r.json();
+        return {
+          isError: !r.ok,
+          content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+          structuredContent: result
+        };
+      });
+    }
+  );
+  server.registerResource(
+    'workflow-steps-v1',
+    'rag://workflows/steps/v1',
+    {
+      description:
+        'Workflow step schema, version 1. End with finish. Branch destinations are zero-based forward indexes. Use each assistant and signed notification at most once.',
+      mimeType: 'application/schema+json'
+    },
+    async () => {
+      if (!auth || (!allowed('workflows:draft') && !allowed('workflows:read')))
+        throw Error('NOT_AUTHORIZED');
+      return {
+        contents: [
+          {
+            uri: 'rag://workflows/steps/v1',
+            mimeType: 'application/schema+json',
+            text: JSON.stringify(z.toJSONSchema(workflowStep))
+          }
+        ]
+      };
     }
   );
   server.registerResource(
